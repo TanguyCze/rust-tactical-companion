@@ -1,0 +1,17 @@
+{
+  "name": "rust-tactical-companion-desktop",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Hybrid Electron Desktop Shell & Transparent Click-Through Overlay + Native AI Screen Watcher for Rust Tactical Companion",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "smoke": "electron . --smoke-test"
+  },
+  "devDependencies": {
+    "electron": "35.7.5"
+  },
+  "allowScripts": {
+    "electron@35.7.5": true
+  }
+}
