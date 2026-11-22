@@ -20,6 +20,11 @@ const IS_SMOKE_TEST = process.argv.includes('--smoke-test');
 const DEFAULT_SERVER_URL = (process.env.RUST_COMPANION_URL || 'http://82.67.58.99:2456').replace(/\/+$/, '');
 const ALLOWED_MODELS = new Set(['gemini-3.8-flash', 'gemini-3.5-flash-lite', 'gemini-4-argon']);
 
+// Unique Windows AppUserModelId so Windows never groups or reuses another Electron app's taskbar icon
+if (process.platform === 'win32') {
+  app.setAppUserModelId('com.rusttactical.companion.desktop');
+}
+
 // Prevent multiple instances during normal use
 if (!IS_SMOKE_TEST) {
   const gotLock = app.requestSingleInstanceLock();
@@ -143,15 +148,23 @@ function broadcastDesktopStatus() {
   rebuildTrayMenu();
 }
 
+function getAppIconPath() {
+  const ico = path.join(__dirname, 'assets', 'icon.ico');
+  const png = path.join(__dirname, 'assets', 'icon.png');
+  if (process.platform === 'win32' && fs.existsSync(ico)) return ico;
+  return fs.existsSync(png) ? png : ico;
+}
+
+function createAppIcon() {
+  const p = getAppIconPath();
+  return fs.existsSync(p) ? nativeImage.createFromPath(p) : nativeImage.createEmpty();
+}
+
 function createTrayIcon() {
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
-    <rect width="32" height="32" rx="7" fill="#111827"/>
-    <circle cx="16" cy="16" r="10" fill="none" stroke="#ea580c" stroke-width="3.2"/>
-    <circle cx="16" cy="16" r="3.2" fill="#fde047"/>
-    <path d="M16 3v4M16 25v4M3 16h4M25 16h4" stroke="#ea580c" stroke-width="3" stroke-linecap="round"/>
-  </svg>`;
-  const dataUrl = 'data:image/svg+xml;base64,' + Buffer.from(svg, 'utf8').toString('base64');
-  return nativeImage.createFromDataURL(dataUrl);
+  const trayPng = path.join(__dirname, 'assets', 'tray.png');
+  const fallback = getAppIconPath();
+  const target = fs.existsSync(trayPng) ? trayPng : fallback;
+  return fs.existsSync(target) ? nativeImage.createFromPath(target) : nativeImage.createEmpty();
 }
 
 function requestJson(urlStr, method = 'GET', bodyObj = null, headers = {}, timeoutMs = 15000) {
@@ -422,7 +435,7 @@ function createMainWindow() {
     minHeight: 680,
     title: 'Rust Tactical Companion',
     backgroundColor: '#0b0e14',
-    icon: createTrayIcon(),
+    icon: getAppIconPath(),
     autoHideMenuBar: true,
     show: !IS_SMOKE_TEST,
     webPreferences: {
@@ -481,6 +494,7 @@ function createOverlayWindow() {
     minWidth: 310,
     minHeight: 220,
     title: 'Rust Tactical Overlay',
+    icon: getAppIconPath(),
     transparent: true,
     backgroundColor: '#00000000',
     frame: false,
@@ -623,7 +637,9 @@ app.whenReady().then(() => {
           model: config.model,
           mainWindowCreated: Boolean(mainWin && !mainWin.isDestroyed()),
           overlayWindowCreated: Boolean(overlayWin && !overlayWin.isDestroyed()),
-          overlayTransparent: true
+          overlayTransparent: true,
+          appIconLoaded: !createAppIcon().isEmpty(),
+          trayIconLoaded: !createTrayIcon().isEmpty()
         })
       );
       isQuitting = true;
