@@ -102,6 +102,7 @@ const DEFAULT_STATE = {
     smartAutomation: {
       duskAutoSwitchIds: [],
       alarmDefenseSwitchIds: [],
+      offlineAutoSwitchIds: [],
       switchGroups: []
     },
     lastPolledAt: 0,
@@ -121,6 +122,21 @@ const DEFAULT_STATE = {
     vendingMachines: [],
     activityLog: []
   },
+  wipeProgression: {
+    completedStepIds: [],
+    wipeGoal: 'solo_duo_snowball',
+    notes: ''
+  },
+  marketSubscriptions: [],
+  marketAlerts: [],
+  aiCoachConfig: {
+    geminiApiKey: '',
+    model: 'gemini-3.8-flash',
+    intervalSec: 12,
+    voiceAlerts: false
+  },
+  aiLatestAdvice: null,
+  aiAdviceHistory: [],
   updatedAt: Date.now()
 };
 
@@ -167,7 +183,20 @@ function hydrateStateFromParsed(rawObj) {
       ...DEFAULT_STATE.rustPlusTelemetry,
       ...(parsed.rustPlusTelemetry && typeof parsed.rustPlusTelemetry === 'object' ? parsed.rustPlusTelemetry : {}),
       vendingMachines: Array.isArray(parsed.rustPlusTelemetry?.vendingMachines) ? parsed.rustPlusTelemetry.vendingMachines : []
-    }
+    },
+    wipeProgression: {
+      ...DEFAULT_STATE.wipeProgression,
+      ...(parsed.wipeProgression && typeof parsed.wipeProgression === 'object' ? parsed.wipeProgression : {}),
+      completedStepIds: Array.isArray(parsed.wipeProgression?.completedStepIds) ? parsed.wipeProgression.completedStepIds : []
+    },
+    marketSubscriptions: Array.isArray(parsed.marketSubscriptions) ? parsed.marketSubscriptions.slice(0, 30) : [],
+    marketAlerts: Array.isArray(parsed.marketAlerts) ? parsed.marketAlerts.slice(0, 20) : [],
+    aiCoachConfig: {
+      ...DEFAULT_STATE.aiCoachConfig,
+      ...(parsed.aiCoachConfig && typeof parsed.aiCoachConfig === 'object' ? parsed.aiCoachConfig : {})
+    },
+    aiLatestAdvice: parsed.aiLatestAdvice && typeof parsed.aiLatestAdvice === 'object' ? parsed.aiLatestAdvice : null,
+    aiAdviceHistory: Array.isArray(parsed.aiAdviceHistory) ? parsed.aiAdviceHistory.slice(0, 12) : []
   };
   return { state, hadLegacy: Boolean(rustPlus || markers || mapConfig) };
 }
@@ -239,10 +268,34 @@ function writeSseFrame(res, frame) {
   }
 }
 
+function resolveGeminiApiKey(st = squadState) {
+  const saved = String(st?.aiCoachConfig?.geminiApiKey || '').trim();
+  const envKey = String(process.env.GEMINI_API_KEY || '').trim();
+  return saved || envKey || '';
+}
+
+function sanitizeStateForClient(st = squadState) {
+  const rawAi = (st && st.aiCoachConfig && typeof st.aiCoachConfig === 'object') ? st.aiCoachConfig : DEFAULT_STATE.aiCoachConfig;
+  const savedKey = String(rawAi.geminiApiKey || '').trim();
+  const envKey = String(process.env.GEMINI_API_KEY || '').trim();
+  const activeKey = savedKey || envKey;
+  return {
+    ...st,
+    aiCoachConfig: {
+      model: String(rawAi.model || 'gemini-3.8-flash'),
+      intervalSec: Math.min(60, Math.max(5, Number(rawAi.intervalSec || 12))),
+      voiceAlerts: Boolean(rawAi.voiceAlerts),
+      hasApiKey: Boolean(activeKey),
+      keySource: savedKey ? 'saved' : (envKey ? 'env' : 'none'),
+      keyHint: activeKey ? `...${activeKey.slice(-4)}` : ''
+    }
+  };
+}
+
 function broadcastState(eventType = 'state_update', extra = {}) {
   const payload = JSON.stringify({
     type: eventType,
-    state: squadState,
+    state: sanitizeStateForClient(squadState),
     ...extra,
     timestamp: Date.now()
   });
@@ -448,7 +501,7 @@ function fetchJsonHttps(urlStr, token = '') {
   });
 }
 
-function readJsonBody(req) {
+function readJsonBody(req, maxBytes = 2 * 1024 * 1024) {
   return new Promise((resolve, reject) => {
     const chunks = [];
     let totalBytes = 0;
@@ -464,7 +517,7 @@ function readJsonBody(req) {
     req.on('data', (chunk) => {
       if (settled) return;
       totalBytes += chunk.length;
-      if (totalBytes > 2 * 1024 * 1024) {
+      if (totalBytes > maxBytes) {
         req.destroy();
         fail('Payload too large', 413);
         return;
@@ -1934,6 +1987,219 @@ const lastAutomationPhaseByServer = new Map();
 let hasSeededChatBot = false;
 let lastChatBotReplyAt = 0;
 
+const lastTeamPresenceByServer = new Map();
+const scheduledSwitchRevertTimers = new Map();
+const marketAlertCooldowns = new Map();
+let lastAiWatchFrameHash = '';
+
+const ALLOWED_GEMINI_MODELS = new Set([
+  'gemini-3.8-flash',
+  'gemini-3.5-flash-lite',
+  'gemini-4-argon'
+]);
+
+function normalizeGeminiModel(raw) {
+  const m = String(raw || '').trim();
+  return ALLOWED_GEMINI_MODELS.has(m) ? m : 'gemini-3.8-flash';
+}
+
+function parseDurationTokenSec(raw) {
+  const m = /^(\d+)(s|m|h)$/i.exec(String(raw || '').trim());
+  if (!m) return 0;
+  const val = parseInt(m[1], 10);
+  const unit = m[2].toLowerCase();
+  const sec = unit === 'h' ? val * 3600 : unit === 'm' ? val * 60 : val;
+  return Math.min(14400, Math.max(5, sec));
+}
+
+function scheduleSmartSwitchRevert(cfg, entityId, switchName, revertToActive, durationSec) {
+  const key = String(entityId);
+  const prev = scheduledSwitchRevertTimers.get(key);
+  if (prev) clearTimeout(prev);
+  const timer = setTimeout(async () => {
+    scheduledSwitchRevertTimers.delete(key);
+    try {
+      const liveCfg = squadState.rustPlusShopConfig || cfg;
+      const eid = parseInt(key, 10);
+      if (!eid) return;
+      await sendRustPlusCommand(liveCfg, 15, { entityId: eid, bytes: [0x08, revertToActive ? 0x01 : 0x00] });
+      const list = Array.isArray(squadState.rustPlusTelemetry?.smartDevices) ? [...squadState.rustPlusTelemetry.smartDevices] : [];
+      const idx = list.findIndex((d) => String(d.entityId) === key);
+      if (idx >= 0) list[idx] = { ...list[idx], active: Boolean(revertToActive) };
+      const actLog = appendActivityLogEntries(squadState.rustPlusTelemetry?.activityLog, [
+        { icon: '⏱️', category: 'switch', text: `Auto-reverted ${switchName || '#' + key} ${revertToActive ? 'ON' : 'OFF'} (timer ended)` }
+      ]);
+      squadState.rustPlusTelemetry = {
+        ...DEFAULT_STATE.rustPlusTelemetry,
+        ...(squadState.rustPlusTelemetry || {}),
+        smartDevices: list,
+        activityLog: actLog
+      };
+      saveState(squadState);
+      broadcastState('state_update');
+    } catch (err) {
+      console.log('[Rust+ Timed Switch] Revert error:', err.message);
+    }
+  }, durationSec * 1000);
+  if (typeof timer.unref === 'function') timer.unref();
+  scheduledSwitchRevertTimers.set(key, timer);
+}
+
+function callGeminiInteractions({ apiKey, model, systemInstruction, textPrompt, imageBase64 = '', mimeType = 'image/jpeg', thinkingLevel = 'low' }) {
+  return new Promise((resolve, reject) => {
+    const cleanKey = String(apiKey || '').trim();
+    if (!cleanKey) return reject(new Error('No Gemini API key configured.'));
+    const chosenModel = normalizeGeminiModel(model);
+    const content = [{ type: 'text', text: String(textPrompt || '').slice(0, 6000) }];
+    if (imageBase64) {
+      content.push({
+        type: 'image',
+        data: String(imageBase64),
+        mime_type: /^image\/(png|jpeg|webp)$/i.test(String(mimeType || '')) ? mimeType : 'image/jpeg'
+      });
+    }
+    const payload = JSON.stringify({
+      model: chosenModel,
+      system_instruction: String(systemInstruction || '').slice(0, 4000),
+      store: false,
+      generation_config: { thinking_level: thinkingLevel },
+      input: [{ type: 'user_input', content }]
+    });
+    const req = https.request(
+      'https://generativelanguage.googleapis.com/v1beta/interactions',
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Content-Length': Buffer.byteLength(payload),
+          'x-goog-api-key': cleanKey,
+          'Api-Revision': '2026-05-20'
+        },
+        timeout: 28000
+      },
+      (res) => {
+        const chunks = [];
+        let bytes = 0;
+        res.on('data', (c) => {
+          bytes += c.length;
+          if (bytes <= 2 * 1024 * 1024) chunks.push(c);
+        });
+        res.on('end', () => {
+          const raw = Buffer.concat(chunks).toString('utf8');
+          if (res.statusCode < 200 || res.statusCode >= 300) {
+            let errMsg = `Gemini HTTP ${res.statusCode}`;
+            try {
+              const j = JSON.parse(raw);
+              if (j?.error?.message) errMsg = j.error.message;
+            } catch (_) {}
+            return reject(new Error(errMsg));
+          }
+          try {
+            const parsed = JSON.parse(raw);
+            let text = '';
+            if (typeof parsed.output_text === 'string' && parsed.output_text.trim()) {
+              text = parsed.output_text.trim();
+            } else if (Array.isArray(parsed.steps)) {
+              const parts = [];
+              for (const st of parsed.steps) {
+                if (st?.type === 'model_output' && Array.isArray(st.content)) {
+                  for (const item of st.content) {
+                    if (item?.type === 'text' && typeof item.text === 'string') parts.push(item.text);
+                  }
+                }
+              }
+              text = parts.join('\n').trim();
+            } else if (Array.isArray(parsed.outputs)) {
+              text = parsed.outputs
+                .filter((o) => o?.type === 'text' && typeof o.text === 'string')
+                .map((o) => o.text)
+                .join('\n')
+                .trim();
+            }
+            resolve({ text, model: chosenModel });
+          } catch (e) {
+            reject(new Error(`Gemini JSON parse error: ${e.message}`));
+          }
+        });
+      }
+    );
+    req.on('timeout', () => req.destroy(new Error('Gemini request timed out')));
+    req.on('error', (err) => reject(err));
+    req.write(payload);
+    req.end();
+  });
+}
+
+function buildLiveRustAiContext(st = squadState) {
+  const tel = st?.rustPlusTelemetry || {};
+  const info = tel.serverInfo || null;
+  const time = tel.time || null;
+  const events = Array.isArray(tel.liveEvents) ? tel.liveEvents : [];
+  const members = Array.isArray(tel.teamMembers) ? tel.teamMembers : [];
+  const alarms = (Array.isArray(tel.smartDevices) ? tel.smartDevices : []).filter((d) => d.entityType === 'alarm' && d.active);
+  const nowMs = Date.now();
+  const timers = (Array.isArray(st?.activeTimers) ? st.activeTimers : [])
+    .filter((t) => !t.paused && Number(t.endsAt || 0) > nowMs)
+    .slice(0, 4)
+    .map((t) => `${t.name} (${Math.max(0, Math.round((t.endsAt - nowMs) / 60000))}m left)`);
+  const kc = st?.squadKeycards || {};
+  const prog = st?.wipeProgression || DEFAULT_STATE.wipeProgression;
+  const doneIds = Array.isArray(prog.completedStepIds) ? prog.completedStepIds : [];
+  const lines = [
+    info ? `Server: ${info.name} (${info.players ?? '?'}/${info.maxPlayers ?? '?'} players, map ${info.mapSize || 4250}).` : 'Server: Rust+ not paired yet.',
+    time ? `In-Game Clock: ${time.isDay ? 'Day' : 'Night'} ${time.formatted} (${time.nextPhase} in ${time.minutesUntilChange}m).` : '',
+    members.length ? `Squad GPS: ${members.slice(0, 6).map((m) => `${m.name}[${m.grid},${m.isAlive ? (m.isOnline ? 'ON' : 'OFF') : 'DEAD'}]`).join(', ')}.` : '',
+    events.length ? `Active World Events: ${events.slice(0, 5).map((e) => `${e.label}[${e.grid}]`).join(', ')}.` : '',
+    alarms.length ? `ACTIVE SMART ALARMS: ${alarms.map((a) => a.name).join(', ')}!` : '',
+    timers.length ? `Active Timers: ${timers.join(', ')}.` : '',
+    `Keycards owned: Green=${Boolean(kc.green)}, Blue=${Boolean(kc.blue)}, Red=${Boolean(kc.red)}, Fuses=${Number(kc.fuses || 0)}.`,
+    `Wipe Goal: ${prog.wipeGoal || 'solo_duo_snowball'} | Completed Milestones: ${doneIds.length}/20 (${doneIds.slice(-4).join(', ') || 'none yet'}).`,
+    `Raid Queue targets: ${(Array.isArray(st?.raidQueue) ? st.raidQueue : []).slice(0, 5).map((q) => `${q.qty}x ${q.targetId}`).join(', ') || 'none'}.`
+  ];
+  return lines.filter(Boolean).join('\n');
+}
+
+function parseRustCoachJsonResponse(rawText, meta = {}) {
+  const cleaned = String(rawText || '')
+    .trim()
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
+  let obj = null;
+  try {
+    obj = safeJsonParse(cleaned);
+  } catch (_) {
+    const m = /\{[\s\S]*\}/.exec(cleaned);
+    if (m) {
+      try { obj = safeJsonParse(m[0]); } catch (_) {}
+    }
+  }
+  const allowedThreat = new Set(['safe', 'caution', 'danger', 'opportunity']);
+  const threatRaw = String(obj?.threatLevel || 'safe').toLowerCase();
+  return {
+    screenType: String(obj?.screenType || 'gameplay').slice(0, 32),
+    threatLevel: allowedThreat.has(threatRaw) ? threatRaw : 'safe',
+    headline: String(obj?.headline || cleaned.split('\n')[0] || 'Tactical Update').slice(0, 90),
+    action: String(obj?.action || cleaned.slice(0, 220)).slice(0, 260),
+    bullets: Array.isArray(obj?.bullets) ? obj.bullets.map((b) => String(b || '').slice(0, 140)).filter(Boolean).slice(0, 4) : [],
+    nextProgressionStep: String(obj?.nextProgressionStep || '').slice(0, 140),
+    callout: String(obj?.callout || '').slice(0, 160),
+    model: String(meta.model || 'gemini-3.8-flash'),
+    source: String(meta.source || 'manual'),
+    durationMs: Number(meta.durationMs || 0),
+    analyzedAt: Date.now()
+  };
+}
+
+function recordAiAdvice(advice) {
+  squadState.aiLatestAdvice = advice;
+  const hist = Array.isArray(squadState.aiAdviceHistory) ? [...squadState.aiAdviceHistory] : [];
+  hist.unshift(advice);
+  squadState.aiAdviceHistory = hist.slice(0, 12);
+  saveState(squadState);
+  broadcastState('state_update');
+}
+
 function normalizeSmartAutomation(raw) {
   const src = raw && typeof raw === 'object' ? raw : {};
   return {
@@ -1942,6 +2208,9 @@ function normalizeSmartAutomation(raw) {
       : [],
     alarmDefenseSwitchIds: Array.isArray(src.alarmDefenseSwitchIds)
       ? Array.from(new Set(src.alarmDefenseSwitchIds.map((id) => String(id).replace(/[^\d]/g, '')).filter(Boolean))).slice(0, 24)
+      : [],
+    offlineAutoSwitchIds: Array.isArray(src.offlineAutoSwitchIds)
+      ? Array.from(new Set(src.offlineAutoSwitchIds.map((id) => String(id).replace(/[^\d]/g, '')).filter(Boolean))).slice(0, 24)
       : [],
     switchGroups: Array.isArray(src.switchGroups)
       ? src.switchGroups
@@ -2075,6 +2344,34 @@ async function evaluateRustPlusAutomation(cfg, telemetry, serverKey, triggeredAl
     }
   }
 
+  // 3. Team Presence Automation (All Offline -> Defense ON, First Online -> OFF)
+  const members = Array.isArray(telemetry?.teamMembers) ? telemetry.teamMembers : [];
+  if (members.length > 0 && auto.offlineAutoSwitchIds.length > 0 && switches.length > 0) {
+    const anyOnline = members.some((m) => Boolean(m.isOnline));
+    const curPresence = anyOnline ? 'online' : 'all_offline';
+    const prevPresence = lastTeamPresenceByServer.get(serverKey);
+    lastTeamPresenceByServer.set(serverKey, curPresence);
+    if (prevPresence && prevPresence !== curPresence) {
+      const wantOn = curPresence === 'all_offline';
+      const idSet = new Set(auto.offlineAutoSwitchIds);
+      const targets = switches.filter((sw) => idSet.has(String(sw.entityId)) && Boolean(sw.active) !== wantOn);
+      if (targets.length > 0) {
+        try {
+          const changed = await applySmartSwitchBatch(cfg, targets, wantOn);
+          if (changed.length > 0) {
+            logs.push({
+              icon: wantOn ? '🛡️' : '🟢',
+              category: 'automation',
+              text: `${wantOn ? 'Squad ALL OFFLINE -> Defense ON' : 'Teammate ONLINE -> Defense OFF'}: ${changed.join(', ')}`
+            });
+          }
+        } catch (err) {
+          console.log('[Rust+ Presence Auto] Switch toggle error:', err.message);
+        }
+      }
+    }
+  }
+
   if (logs.length > 0) {
     squadState.rustPlusTelemetry.activityLog = appendActivityLogEntries(squadState.rustPlusTelemetry?.activityLog, logs);
     saveState(squadState);
@@ -2123,7 +2420,27 @@ async function processTeamChatBotCommands(teamChat, cfg, telemetry) {
     const arg = parts.slice(1).join(' ').trim();
     let reply = '';
     if (cmd === '!help' || cmd === '!bot') {
-      reply = '🤖 !shops <item> | !raid <qty target> | !events | !time | !pop | !upkeep | !timers | !switches | !on/!off <name>';
+      reply = '🤖 !ai <q> | !shops <item> | !raid <qty target> | !events | !time | !pop | !upkeep | !timers | !on <name> [5m] | !off <name>';
+    } else if (cmd === '!ai' || cmd === '!ask') {
+      const apiKey = resolveGeminiApiKey();
+      if (!apiKey) {
+        reply = '🤖 Gemini API key not set on server (Settings -> AI Watcher or GEMINI_API_KEY env).';
+      } else if (!arg) {
+        reply = '🤖 Usage: !ai <rust question> (e.g. !ai best oil rig loadout)';
+      } else {
+        try {
+          const aiRes = await callGeminiInteractions({
+            apiKey,
+            model: squadState.aiCoachConfig?.model || 'gemini-3.5-flash-lite',
+            systemInstruction: 'You are a concise Rust survival game tactical coach replying inside in-game Team Chat. Reply in plain text ONLY, max 195 characters, direct and actionable.',
+            textPrompt: `${buildLiveRustAiContext(squadState)}\nQuestion: ${arg}`,
+            thinkingLevel: 'minimal'
+          });
+          reply = `🤖 ${String(aiRes.text || 'No answer').replace(/\s+/g, ' ').trim()}`.slice(0, 230);
+        } catch (err) {
+          reply = `🤖 AI error: ${String(err.message || '').slice(0, 120)}`;
+        }
+      }
     } else if (cmd === '!shops' || cmd === '!shop' || cmd === '!buy') {
       const shops = Array.isArray(telemetry?.vendingMachines) ? telemetry.vendingMachines : [];
       if (!shops.length) {
@@ -2244,24 +2561,40 @@ async function processTeamChatBotCommands(teamChat, cfg, telemetry) {
       if (cfg?.chatBotAllowSwitchControl === false) {
         reply = '🤖 Switch control via Team Chat is disabled.';
       } else if (!arg) {
-        reply = `🤖 Usage: ${cmd} <switch or group name>`;
+        reply = `🤖 Usage: ${cmd} <switch or group name> [30s|5m|1h]`;
       } else {
         const desired = cmd === '!on';
+        const tokens = arg.split(/\s+/);
+        let durationSec = 0;
+        let queryStr = arg;
+        if (tokens.length >= 2) {
+          const maybeDur = parseDurationTokenSec(tokens[tokens.length - 1]);
+          if (maybeDur > 0) {
+            durationSec = maybeDur;
+            queryStr = tokens.slice(0, -1).join(' ');
+          }
+        }
         const grps = normalizeSmartAutomation(cfg?.smartAutomation).switchGroups;
-        const matched = findMatchingSwitchesForQuery(arg, telemetry?.smartDevices, grps);
+        const matched = findMatchingSwitchesForQuery(queryStr, telemetry?.smartDevices, grps);
         if (!matched.length) {
-          reply = `🤖 No Smart Switch matched "${arg}". Try !switches`;
+          reply = `🤖 No Smart Switch matched "${queryStr}". Try !switches`;
         } else {
           try {
             const changed = await applySmartSwitchBatch(cfg, matched, desired);
             if (changed.length > 0) {
+              if (durationSec > 0) {
+                for (const sw of matched) {
+                  scheduleSmartSwitchRevert(cfg, sw.entityId, sw.name, !desired, durationSec);
+                }
+              }
+              const durLabel = durationSec > 0 ? ` for ${durationSec >= 60 ? `${Math.round(durationSec / 60)}m` : `${durationSec}s`}` : '';
               squadState.rustPlusTelemetry.activityLog = appendActivityLogEntries(
                 squadState.rustPlusTelemetry?.activityLog,
-                [{ icon: '⚡', category: 'chat', text: `${m.name || 'Chat'} turned ${desired ? 'ON' : 'OFF'}: ${changed.join(', ')}` }]
+                [{ icon: '⚡', category: 'chat', text: `${m.name || 'Chat'} turned ${desired ? 'ON' : 'OFF'}${durLabel}: ${changed.join(', ')}` }]
               );
-              reply = `🤖 ⚡ ${changed.join(', ')} turned ${desired ? 'ON' : 'OFF'}`;
+              reply = `🤖 ⚡ ${changed.join(', ')} turned ${desired ? 'ON' : 'OFF'}${durLabel}`;
             } else {
-              reply = `🤖 Could not toggle switch "${arg}".`;
+              reply = `🤖 Could not toggle switch "${queryStr}".`;
             }
           } catch (err) {
             reply = `🤖 Switch error: ${String(err.message || '').slice(0, 120)}`;
@@ -2637,11 +2970,68 @@ async function applyVendingSnapshotToState(snapshot, cfg) {
     squadState.activeTimers = existingTimers.slice(0, 40);
   }
 
+  // Evaluate Rust++ Live Market Subscriptions against stocked vending orders
+  const marketSubs = (Array.isArray(squadState.marketSubscriptions) ? squadState.marketSubscriptions : [])
+    .filter((s) => s && s.enabled !== false && String(s.itemQuery || '').trim());
+  const newMarketAlerts = [];
+  if (marketSubs.length > 0 && boundedVendingMachines.length > 0) {
+    for (const sub of marketSubs) {
+      const qItem = String(sub.itemQuery || '').trim().toLowerCase();
+      const qCurr = String(sub.currencyQuery || '').trim().toLowerCase();
+      const maxPrice = Number(sub.maxPrice || 0);
+      for (const shop of boundedVendingMachines) {
+        if (shop.outOfStock) continue;
+        for (const ord of (shop.sellOrders || [])) {
+          if (Number(ord.amountInStock || 0) <= 0) continue;
+          const itemHay = `${ord.itemName || ''} ${ord.itemShortname || ''}`.toLowerCase();
+          if (!itemHay.includes(qItem)) continue;
+          if (qCurr) {
+            const currHay = `${ord.currencyName || ''} ${ord.currencyShortname || ''}`.toLowerCase();
+            if (!currHay.includes(qCurr)) continue;
+          }
+          if (maxPrice > 0 && Number(ord.costPerItem || 0) > maxPrice) continue;
+          const cdKey = `${serverKey}:${sub.id || qItem}:${shop.id}:${ord.itemId}:${ord.costPerItem}`;
+          const lastHit = marketAlertCooldowns.get(cdKey) || 0;
+          if (nowTs - lastHit < 10 * 60 * 1000) continue;
+          marketAlertCooldowns.set(cdKey, nowTs);
+          if (marketAlertCooldowns.size > 400) {
+            const oldestKey = marketAlertCooldowns.keys().next().value;
+            if (oldestKey) marketAlertCooldowns.delete(oldestKey);
+          }
+          newMarketAlerts.push({
+            id: `mkt-${nowTs}-${Math.random().toString(36).slice(2, 6)}`,
+            ts: nowTs,
+            subId: String(sub.id || ''),
+            itemName: ord.itemName,
+            quantity: Number(ord.quantity || 1),
+            costPerItem: Number(ord.costPerItem || 0),
+            currencyName: ord.currencyName,
+            amountInStock: Number(ord.amountInStock || 0),
+            shopId: shop.id,
+            shopName: shop.name,
+            grid: shop.grid,
+            wx: shop.wx,
+            wy: shop.wy,
+            notifyTeamChat: Boolean(sub.notifyTeamChat)
+          });
+          if (newMarketAlerts.length >= 6) break;
+        }
+        if (newMarketAlerts.length >= 6) break;
+      }
+      if (newMarketAlerts.length >= 6) break;
+    }
+  }
+  if (newMarketAlerts.length > 0) {
+    const prevAlerts = Array.isArray(squadState.marketAlerts) ? squadState.marketAlerts : [];
+    squadState.marketAlerts = [...newMarketAlerts, ...prevAlerts].slice(0, 20);
+  }
+
   const newActivityEntries = [
     ...triggeredAlarms.map((a) => ({ icon: '🚨', category: 'alarm', text: `${a.name} RAID ALARM TRIGGERED!` })),
     ...lowUpkeepDevices.map((d) => ({ icon: '⚠️', category: 'upkeep', text: `${d.name} upkeep critical (${d.remHours}h left)` })),
     ...newDeaths.map((d) => ({ icon: '💀', category: 'death', text: `${d.name} died`, grid: d.grid })),
-    ...newEvents.map((e) => ({ icon: e.icon || '⚡', category: 'event', text: `${e.label} spotted`, grid: e.grid }))
+    ...newEvents.map((e) => ({ icon: e.icon || '⚡', category: 'event', text: `${e.label} spotted`, grid: e.grid })),
+    ...newMarketAlerts.map((m) => ({ icon: '🛒', category: 'market', text: `Deal: ${m.quantity}x ${m.itemName} for ${m.costPerItem} ${m.currencyName} (${m.shopName})`, grid: m.grid }))
   ];
   const activityLog = appendActivityLogEntries(squadState.rustPlusTelemetry?.activityLog, newActivityEntries);
 
@@ -2706,6 +3096,23 @@ async function applyVendingSnapshotToState(snapshot, cfg) {
         color: 0xf59e0b
       }).catch(() => {});
     }
+    if (newMarketAlerts.length > 0) {
+      const dealLines = newMarketAlerts
+        .slice(0, 5)
+        .map((m) => `• 🛒 **${m.quantity}x ${m.itemName}** for **${m.costPerItem} ${m.currencyName}** at **${m.shopName}** [${m.grid}] (${m.amountInStock} in stock)`)
+        .join('\n');
+      sendDiscordNotification({
+        title: `💰 Live Vending Machine Deal Alert`,
+        description: `${dealLines}${nextServerInfo.name ? `\n\nServer: **${nextServerInfo.name}**` : ''}`,
+        color: 0x22c55e
+      }).catch(() => {});
+    }
+  }
+  const chatMarketAlerts = newMarketAlerts.filter((m) => m.notifyTeamChat);
+  if (chatMarketAlerts.length > 0 && squadState.rustPlusShopConfig?.chatBotEnabled !== false) {
+    const first = chatMarketAlerts[0];
+    const msg = `[Shop Alert] ${first.quantity}x ${first.itemName} for ${first.costPerItem} ${first.currencyName} @ ${first.shopName} [${first.grid}] (${first.amountInStock} stock)`;
+    sendRustPlusCommand(squadState.rustPlusShopConfig, 13, encodeRustPlusSendMessage(msg)).catch(() => {});
   }
 
   return {
@@ -3432,7 +3839,7 @@ const server = http.createServer(async (req, res) => {
         res,
         `data: ${JSON.stringify({
           type: 'connected',
-          state: squadState,
+          state: sanitizeStateForClient(squadState),
           pinRequired: Boolean(SQUAD_PIN)
         })}\n\n`
       );
@@ -3443,7 +3850,7 @@ const server = http.createServer(async (req, res) => {
     if (pathname === '/api/state') {
       if (req.method === 'GET') {
         return sendJson(res, 200, {
-          state: squadState,
+          state: sanitizeStateForClient(squadState),
           pinRequired: Boolean(SQUAD_PIN)
         });
       }
@@ -3479,6 +3886,38 @@ const server = http.createServer(async (req, res) => {
                 body.rustPlusShopConfig?.smartAutomation ?? squadState.rustPlusShopConfig?.smartAutomation
               )
             };
+        const incomingProg = body.wipeProgression && typeof body.wipeProgression === 'object' && !Array.isArray(body.wipeProgression)
+          ? body.wipeProgression
+          : null;
+        const prevProg = squadState.wipeProgression || DEFAULT_STATE.wipeProgression;
+        const mergedWipeProgression = incomingProg
+          ? {
+              wipeGoal: String(incomingProg.wipeGoal || prevProg.wipeGoal || 'solo_duo_snowball').slice(0, 40),
+              completedStepIds: Array.isArray(incomingProg.completedStepIds)
+                ? Array.from(new Set(incomingProg.completedStepIds.map((id) => String(id || '').trim().slice(0, 40)).filter(Boolean))).slice(0, 40)
+                : (Array.isArray(prevProg.completedStepIds) ? prevProg.completedStepIds : []),
+              notes: String(incomingProg.notes ?? prevProg.notes ?? '').slice(0, 300),
+              updatedAt: Date.now()
+            }
+          : prevProg;
+        const mergedMarketSubscriptions = Array.isArray(body.marketSubscriptions)
+          ? body.marketSubscriptions
+              .filter((s) => s && typeof s === 'object' && String(s.itemQuery || '').trim())
+              .map((s) => ({
+                id: String(s.id || `sub-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`).slice(0, 40),
+                itemQuery: String(s.itemQuery || '').trim().slice(0, 60),
+                maxPrice: Math.max(0, Number(s.maxPrice || 0)),
+                currencyQuery: String(s.currencyQuery || '').trim().slice(0, 40),
+                notifyTeamChat: Boolean(s.notifyTeamChat),
+                enabled: s.enabled !== false,
+                createdAt: Number(s.createdAt || Date.now())
+              }))
+              .slice(0, 30)
+          : (Array.isArray(squadState.marketSubscriptions) ? squadState.marketSubscriptions : []);
+        const mergedMarketAlerts = Array.isArray(body.marketAlerts) && body.marketAlerts.length === 0
+          ? []
+          : (Array.isArray(squadState.marketAlerts) ? squadState.marketAlerts : []);
+
         squadState = {
           ...squadState,
           ...body,
@@ -3508,6 +3947,12 @@ const server = http.createServer(async (req, res) => {
             : (body.rustPlusTelemetry && typeof body.rustPlusTelemetry === 'object' && !Array.isArray(body.rustPlusTelemetry)
                 ? body.rustPlusTelemetry
                 : DEFAULT_STATE.rustPlusTelemetry),
+          wipeProgression: mergedWipeProgression,
+          marketSubscriptions: mergedMarketSubscriptions,
+          marketAlerts: mergedMarketAlerts,
+          aiCoachConfig: squadState.aiCoachConfig || DEFAULT_STATE.aiCoachConfig,
+          aiLatestAdvice: squadState.aiLatestAdvice || null,
+          aiAdviceHistory: Array.isArray(squadState.aiAdviceHistory) ? squadState.aiAdviceHistory : [],
           activeTimers: mergedTimers,
           raidQueue: Array.isArray(body.raidQueue) ? body.raidQueue : squadState.raidQueue,
           savedClones: Array.isArray(body.savedClones) ? body.savedClones : squadState.savedClones,
@@ -3518,7 +3963,7 @@ const server = http.createServer(async (req, res) => {
         delete squadState._syncRustPlus;
         saveState(squadState);
         broadcastState('state_update');
-        return sendJson(res, 200, { ok: true, state: squadState });
+        return sendJson(res, 200, { ok: true, state: sanitizeStateForClient(squadState) });
       }
     }
 
@@ -3559,6 +4004,40 @@ const server = http.createServer(async (req, res) => {
           fetchJsonHttps(historyUrl, token).catch(() => ({ data: [] }))
         ]);
         return sendJson(res, 200, { server: detail, history: history.data || [] });
+      } catch (err) {
+        return sendJson(res, 502, { error: err.message });
+      }
+    }
+
+    // 6A. BattleMetrics Live Online Players List (for Rival/Neighbor Watchlist)
+    if (pathname.startsWith('/api/battlemetrics/players/') && req.method === 'GET') {
+      const serverId = pathname.slice('/api/battlemetrics/players/'.length);
+      const token = extractBearerToken(req.headers['authorization']);
+      if (!/^\d{1,20}$/.test(serverId)) {
+        return sendJson(res, 400, { error: 'Invalid BattleMetrics Server ID' });
+      }
+      const detailUrl = `https://api.battlemetrics.com/servers/${serverId}?include=player`;
+      try {
+        const detail = await fetchJsonHttps(detailUrl, token);
+        const attrs = detail?.data?.attributes || {};
+        const included = Array.isArray(detail?.included) ? detail.included : [];
+        const players = included
+          .filter((item) => item && item.type === 'player')
+          .map((item) => ({
+            id: String(item.id || ''),
+            name: String(item.attributes?.name || 'Unknown Player').slice(0, 64)
+          }))
+          .filter((p) => p.name)
+          .sort((a, b) => a.name.localeCompare(b.name))
+          .slice(0, 500);
+        return sendJson(res, 200, {
+          ok: true,
+          serverId,
+          serverName: String(attrs.name || ''),
+          playersCount: Number(attrs.players ?? players.length),
+          maxPlayers: Number(attrs.maxPlayers ?? 0),
+          players
+        });
       } catch (err) {
         return sendJson(res, 502, { error: err.message });
       }
@@ -3923,7 +4402,7 @@ const server = http.createServer(async (req, res) => {
             pairedServers: prevServers,
             activeServer: ds,
             ...result,
-            state: squadState
+            state: sanitizeStateForClient(squadState)
           });
         }
 
@@ -3943,7 +4422,7 @@ const server = http.createServer(async (req, res) => {
           activeServer: cloudSync.activeServer,
           historyItemsCount: cloudSync.historyItemsCount,
           lastStatus: cloudSync.lastStatus,
-          state: squadState
+          state: sanitizeStateForClient(squadState)
         });
       } catch (err) {
         return sendJson(res, 400, { error: err.message });
@@ -3967,7 +4446,7 @@ const server = http.createServer(async (req, res) => {
       }
       try {
         const cloudSync = await syncPairedServersFromFacepunchCloud(tokenToUse, false);
-        return sendJson(res, 200, { ok: true, ...cloudSync, state: squadState });
+        return sendJson(res, 200, { ok: true, ...cloudSync, state: sanitizeStateForClient(squadState) });
       } catch (err) {
         return sendJson(res, 502, { error: err.message });
       }
@@ -4083,6 +4562,8 @@ const server = http.createServer(async (req, res) => {
       const entityIds = Array.from(new Set(rawIds.map((id) => parseInt(String(id || '0'), 10)).filter((n) => n > 0)));
       if (!entityIds.length) return sendJson(res, 400, { error: 'Valid Smart Switch Entity ID(s) required.' });
       const nextActive = Boolean(body.active);
+      const rawDur = Number(body.durationSec || 0);
+      const durationSec = Number.isFinite(rawDur) && rawDur >= 5 ? Math.min(14400, Math.round(rawDur)) : 0;
       const cfg = squadState.rustPlusShopConfig || {};
       if ((!cfg.ip && !cfg.serverId) || !cfg.playerId || !cfg.playerToken) {
         return sendJson(res, 400, { error: 'Connect to Rust+ first to toggle Smart Switches.' });
@@ -4093,16 +4574,28 @@ const server = http.createServer(async (req, res) => {
         for (const eid of entityIds) {
           await sendRustPlusCommand(cfg, 15, { entityId: eid, bytes: [0x08, nextActive ? 0x01 : 0x00] });
           const dev = list.find((d) => String(d.entityId) === String(eid));
+          let swName = `#${eid}`;
           if (dev) {
             dev.active = nextActive;
-            changedNames.push(dev.name || `#${eid}`);
+            swName = dev.name || `#${eid}`;
+            changedNames.push(swName);
           } else {
             list.unshift({ entityId: String(eid), name: `Smart Switch #${eid}`, entityType: 'switch', active: nextActive, pairedAt: Date.now() });
-            changedNames.push(`#${eid}`);
+            changedNames.push(swName);
+          }
+          if (durationSec > 0) {
+            scheduleSmartSwitchRevert(cfg, eid, swName, !nextActive, durationSec);
+          } else {
+            const prevTimer = scheduledSwitchRevertTimers.get(String(eid));
+            if (prevTimer) {
+              clearTimeout(prevTimer);
+              scheduledSwitchRevertTimers.delete(String(eid));
+            }
           }
         }
+        const durLabel = durationSec > 0 ? ` for ${durationSec >= 60 ? `${Math.round(durationSec / 60)}m` : `${durationSec}s`}` : '';
         const activityLog = appendActivityLogEntries(squadState.rustPlusTelemetry?.activityLog, [
-          { icon: '⚡', category: 'switch', text: `Toggled ${nextActive ? 'ON' : 'OFF'}: ${changedNames.join(', ')}` }
+          { icon: durationSec > 0 ? '⏱️' : '⚡', category: 'switch', text: `Toggled ${nextActive ? 'ON' : 'OFF'}${durLabel}: ${changedNames.join(', ')}` }
         ]);
         squadState.rustPlusTelemetry = {
           ...DEFAULT_STATE.rustPlusTelemetry,
@@ -4112,7 +4605,7 @@ const server = http.createServer(async (req, res) => {
         };
         saveState(squadState);
         broadcastState('state_update');
-        return sendJson(res, 200, { ok: true, smartDevices: list, activityLog });
+        return sendJson(res, 200, { ok: true, durationSec, smartDevices: list, activityLog });
       } catch (err) {
         return sendJson(res, 502, { error: err.message });
       }
@@ -4232,7 +4725,7 @@ const server = http.createServer(async (req, res) => {
         const snapshot = await fetchRustPlusVendingSnapshot(nextCfg, forceMap);
         const result = await applyVendingSnapshotToState(snapshot, nextCfg);
         configureRustPlusShopPoller();
-        return sendJson(res, 200, { ...result, state: squadState });
+        return sendJson(res, 200, { ...result, state: sanitizeStateForClient(squadState) });
       } catch (err) {
         squadState.rustPlusShopConfig = {
           ...nextCfg,
@@ -4241,6 +4734,171 @@ const server = http.createServer(async (req, res) => {
         saveState(squadState);
         broadcastState('state_update');
         return sendJson(res, 502, { error: err.message });
+      }
+    }
+
+    // 7. Live AI In-Game Watcher & Tactical Coach (Gemini Interactions API)
+    if (pathname === '/api/ai/config' && req.method === 'POST') {
+      if (!checkPin(req, res)) return;
+      const body = await readJsonBody(req);
+      const prev = squadState.aiCoachConfig || DEFAULT_STATE.aiCoachConfig;
+      let nextKey = String(prev.geminiApiKey || '');
+      if (body.clearKey === true) {
+        nextKey = '';
+      } else if (typeof body.geminiApiKey === 'string' && body.geminiApiKey.trim()) {
+        nextKey = body.geminiApiKey.trim().slice(0, 200);
+      }
+      squadState.aiCoachConfig = {
+        ...DEFAULT_STATE.aiCoachConfig,
+        ...prev,
+        ...(body.model !== undefined ? { model: normalizeGeminiModel(body.model) } : {}),
+        ...(body.intervalSec !== undefined ? { intervalSec: Math.min(60, Math.max(5, Number(body.intervalSec) || 12)) } : {}),
+        ...(body.voiceAlerts !== undefined ? { voiceAlerts: Boolean(body.voiceAlerts) } : {}),
+        geminiApiKey: nextKey
+      };
+      saveState(squadState);
+      broadcastState('state_update');
+      const sanitized = sanitizeStateForClient(squadState);
+      return sendJson(res, 200, { ok: true, aiCoachConfig: sanitized.aiCoachConfig });
+    }
+
+    if (pathname === '/api/ai/push-advice' && req.method === 'POST') {
+      if (!checkPin(req, res)) return;
+      const body = await readJsonBody(req);
+      if (!body || typeof body !== 'object' || Array.isArray(body)) {
+        return sendJson(res, 400, { error: 'Advice payload must be a JSON object.' });
+      }
+      const allowedThreat = new Set(['safe', 'caution', 'danger', 'opportunity']);
+      const threatRaw = String(body.threatLevel || 'safe').toLowerCase();
+      const advice = {
+        screenType: String(body.screenType || 'gameplay').slice(0, 32),
+        threatLevel: allowedThreat.has(threatRaw) ? threatRaw : 'safe',
+        headline: String(body.headline || 'Live Desktop Watcher Update').trim().slice(0, 90),
+        action: String(body.action || '').trim().slice(0, 260),
+        bullets: Array.isArray(body.bullets)
+          ? body.bullets.map((b) => String(b || '').trim().slice(0, 140)).filter(Boolean).slice(0, 4)
+          : [],
+        nextProgressionStep: String(body.nextProgressionStep || '').trim().slice(0, 140),
+        callout: String(body.callout || '').trim().slice(0, 160),
+        model: normalizeGeminiModel(body.model || squadState.aiCoachConfig?.model),
+        source: String(body.source || 'desktop-overlay').slice(0, 24),
+        durationMs: Math.max(0, Number(body.durationMs || 0)),
+        analyzedAt: Date.now()
+      };
+      if (!advice.headline && !advice.action) {
+        return sendJson(res, 400, { error: 'Advice must include headline or action.' });
+      }
+      recordAiAdvice(advice);
+      return sendJson(res, 200, { ok: true, advice });
+    }
+
+    if (pathname === '/api/ai/watch' && req.method === 'POST') {
+      if (!checkPin(req, res)) return;
+      const body = await readJsonBody(req, 4 * 1024 * 1024);
+      let rawB64 = String(body.imageBase64 || '').trim();
+      let mimeType = String(body.mimeType || 'image/jpeg').trim().toLowerCase();
+      const dataUrlMatch = /^data:(image\/(?:png|jpeg|webp));base64,(.+)$/i.exec(rawB64);
+      if (dataUrlMatch) {
+        mimeType = dataUrlMatch[1].toLowerCase();
+        rawB64 = dataUrlMatch[2];
+      }
+      if (!rawB64 || rawB64.length < 100) {
+        return sendJson(res, 400, { error: 'Screenshot imageBase64 payload is required.' });
+      }
+      if (rawB64.length > 3.6 * 1024 * 1024) {
+        return sendJson(res, 413, { error: 'Screenshot is too large (max ~2.5MB JPEG/PNG).' });
+      }
+      const source = String(body.source || 'manual').slice(0, 24);
+      const frameHash = crypto.createHash('sha1').update(rawB64).digest('hex');
+      if (source === 'live-watch' && !body.force && frameHash === lastAiWatchFrameHash) {
+        return sendJson(res, 200, {
+          ok: true,
+          skipped: true,
+          reason: 'unchanged_frame',
+          advice: squadState.aiLatestAdvice || null
+        });
+      }
+      const apiKey = resolveGeminiApiKey(squadState);
+      if (!apiKey) {
+        return sendJson(res, 400, {
+          error: 'No Gemini API key configured on server. Add it in Squad Settings (or set GEMINI_API_KEY), or run Launch-Rust-Overlay.bat to auto-load your POE2 Companion key locally.'
+        });
+      }
+      const model = normalizeGeminiModel(body.model || squadState.aiCoachConfig?.model);
+      const userQuestion = String(body.question || body.focus || '').trim().slice(0, 300);
+      const ctx = buildLiveRustAiContext(squadState);
+      const systemInstruction = [
+        'You are an elite 10,000-hour Rust (Facepunch) tactical coach and live in-game progression assistant.',
+        'Analyze the player\'s Rust screenshot + live Rust+ telemetry context and give razor-sharp, immediately actionable advice.',
+        'Identify what screen is visible (gameplay, inventory, loot/box, crafting/workbench, map, base/TC, raid, death, menu).',
+        'Spot immediate threats (low HP/rads/bleed, nightfall, exposed loot, enemy indicators, TC upkeep) AND progression opportunities (upgrade priority, recycle value, raid/monument timing).',
+        'Return ONLY raw valid JSON (no markdown fences) matching this exact schema:',
+        '{"screenType":"gameplay|inventory|loot|map|base|crafting|raid|menu","threatLevel":"safe|caution|danger|opportunity","headline":"<=65 chars punchy callout","action":"1 concise sentence of what to do right now","bullets":["short tip 1","short tip 2","short tip 3"],"nextProgressionStep":"concrete next wipe progression objective","callout":"short 1-line duo voice/chat callout"}'
+      ].join(' ');
+      const textPrompt = `Live Squad Context:\n${ctx}\n${userQuestion ? `\nPlayer focus/question: ${userQuestion}` : '\nAnalyze this live Rust frame and tell me the highest-impact move right now.'}`;
+      const started = Date.now();
+      try {
+        const resAi = await callGeminiInteractions({
+          apiKey,
+          model,
+          systemInstruction,
+          textPrompt,
+          imageBase64: rawB64,
+          mimeType,
+          thinkingLevel: model === 'gemini-4-argon' ? 'medium' : 'low'
+        });
+        lastAiWatchFrameHash = frameHash;
+        const advice = parseRustCoachJsonResponse(resAi.text, {
+          model: resAi.model,
+          source,
+          durationMs: Date.now() - started
+        });
+        recordAiAdvice(advice);
+        return sendJson(res, 200, { ok: true, skipped: false, advice });
+      } catch (err) {
+        return sendJson(res, 502, { error: `Gemini AI Watcher error: ${err.message}` });
+      }
+    }
+
+    if (pathname === '/api/ai/ask' && req.method === 'POST') {
+      if (!checkPin(req, res)) return;
+      const body = await readJsonBody(req);
+      const question = String(body.question || '').trim().slice(0, 500);
+      if (!question) {
+        return sendJson(res, 400, { error: 'Enter a tactical question for the AI Coach.' });
+      }
+      const apiKey = resolveGeminiApiKey(squadState);
+      if (!apiKey) {
+        return sendJson(res, 400, {
+          error: 'No Gemini API key configured on server. Add it in Squad Settings (or set GEMINI_API_KEY), or use Launch-Rust-Overlay.bat.'
+        });
+      }
+      const model = normalizeGeminiModel(body.model || squadState.aiCoachConfig?.model);
+      const ctx = buildLiveRustAiContext(squadState);
+      const systemInstruction = [
+        'You are an elite Rust (Facepunch) tactical strategist & wipe progression coach.',
+        'Use the live squad telemetry (server pop, day/night clock, events, keycards, raid queue, wipe progress) to give specific, concrete Rust advice.',
+        'Return ONLY raw valid JSON (no markdown fences) matching:',
+        '{"screenType":"ask","threatLevel":"safe|caution|danger|opportunity","headline":"<=65 chars answer headline","action":"direct concrete tactical answer (<=240 chars)","bullets":["key step 1","key step 2","key step 3"],"nextProgressionStep":"recommended next wipe progression goal","callout":"short 1-line squad callout"}'
+      ].join(' ');
+      const started = Date.now();
+      try {
+        const resAi = await callGeminiInteractions({
+          apiKey,
+          model,
+          systemInstruction,
+          textPrompt: `Live Squad Context:\n${ctx}\n\nQuestion: ${question}`,
+          thinkingLevel: model === 'gemini-4-argon' ? 'medium' : 'low'
+        });
+        const advice = parseRustCoachJsonResponse(resAi.text, {
+          model: resAi.model,
+          source: 'ask',
+          durationMs: Date.now() - started
+        });
+        recordAiAdvice(advice);
+        return sendJson(res, 200, { ok: true, advice });
+      } catch (err) {
+        return sendJson(res, 502, { error: `Gemini AI Coach error: ${err.message}` });
       }
     }
 

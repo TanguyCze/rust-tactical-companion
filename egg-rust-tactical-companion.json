@@ -99,6 +99,16 @@
       "user_editable": true,
       "rules": "nullable|string",
       "field_type": "text"
+    },
+    {
+      "name": "Gemini API Key (Optional)",
+      "description": "Optional Google AI Studio Gemini API key powering the Live AI In-Game Watcher & !ai Team Chat Bot (gemini-3.8-flash / gemini-3.5-flash-lite).",
+      "env_variable": "GEMINI_API_KEY",
+      "default_value": "",
+      "user_viewable": true,
+      "user_editable": true,
+      "rules": "nullable|string",
+      "field_type": "text"
     }
   ]
 }

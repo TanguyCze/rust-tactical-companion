@@ -1,0 +1,602 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Rust Tactical Companion — Live HUD Overlay</title>
+  <style>
+    :root {
+      --bg: #0b0e14;
+      --panel: rgba(17, 24, 39, 0.92);
+      --border: rgba(148, 163, 184, 0.22);
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+      --rust: #ea580c;
+      --green: #22c55e;
+      --amber: #f59e0b;
+      --red: #ef4444;
+      --cyan: #38bdf8;
+      --purple: #a855f7;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      width: 100%;
+      min-height: 100%;
+      background: var(--bg);
+      color: var(--text);
+      font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
+      font-size: 13px;
+      line-height: 1.4;
+      overflow-x: hidden;
+    }
+    .hud-shell {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      padding: 8px;
+      max-width: 100%;
+    }
+    .hud-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      background: linear-gradient(135deg, rgba(234, 88, 12, 0.2), rgba(15, 23, 42, 0.95));
+      border: 1px solid rgba(234, 88, 12, 0.45);
+      border-radius: 8px;
+      padding: 6px 8px;
+    }
+    .hud-brand {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-weight: 800;
+      font-size: 12px;
+      letter-spacing: 0.04em;
+      white-space: nowrap;
+    }
+    .hud-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--amber);
+      box-shadow: 0 0 8px var(--amber);
+      flex-shrink: 0;
+    }
+    .hud-dot.live { background: var(--green); box-shadow: 0 0 8px var(--green); }
+    .hud-dot.err { background: var(--red); box-shadow: 0 0 8px var(--red); }
+    .hud-meta {
+      font-size: 11px;
+      color: #cbd5e1;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      flex: 1;
+      text-align: center;
+    }
+    .hud-actions {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      flex-shrink: 0;
+    }
+    .hud-btn {
+      background: rgba(30, 41, 59, 0.9);
+      color: #e2e8f0;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 3px 7px;
+      font-size: 11px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .hud-btn:hover { background: rgba(51, 65, 85, 0.95); border-color: rgba(248, 250, 252, 0.35); }
+    .hud-btn.accent { background: rgba(234, 88, 12, 0.24); border-color: rgba(234, 88, 12, 0.65); color: #fed7aa; }
+    .hud-btn.ok { background: rgba(34, 197, 94, 0.22); border-color: rgba(34, 197, 94, 0.6); color: #bbf7d0; }
+    .hud-card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 8px 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .hud-card.alarm-hot {
+      background: rgba(127, 29, 29, 0.45);
+      border-color: rgba(239, 68, 68, 0.85);
+      animation: alarmPulse 1.4s infinite ease-in-out;
+    }
+    @keyframes alarmPulse {
+      0%, 100% { box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.35); }
+      50% { box-shadow: 0 0 12px 2px rgba(239, 68, 68, 0.6); }
+    }
+    .hud-card-title {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      font-size: 11px;
+      font-weight: 800;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--muted);
+    }
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 2px 6px;
+      border-radius: 999px;
+      font-size: 10px;
+      font-weight: 800;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+    }
+    .badge.safe { background: rgba(34, 197, 94, 0.18); color: #86efac; border: 1px solid rgba(34, 197, 94, 0.45); }
+    .badge.caution { background: rgba(245, 158, 11, 0.2); color: #fde68a; border: 1px solid rgba(245, 158, 11, 0.5); }
+    .badge.danger { background: rgba(239, 68, 68, 0.24); color: #fca5a5; border: 1px solid rgba(239, 68, 68, 0.65); }
+    .badge.opportunity { background: rgba(56, 189, 248, 0.2); color: #bae6fd; border: 1px solid rgba(56, 189, 248, 0.55); }
+    .ai-headline { font-size: 14px; font-weight: 800; color: #ffffff; }
+    .ai-action { font-size: 12px; color: #e2e8f0; }
+    .ai-bullets {
+      list-style: none;
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+      padding-left: 0;
+    }
+    .ai-bullets li {
+      font-size: 11.5px;
+      color: #cbd5e1;
+      padding-left: 12px;
+      position: relative;
+    }
+    .ai-bullets li::before {
+      content: '▸';
+      position: absolute;
+      left: 0;
+      color: var(--rust);
+    }
+    .ai-next {
+      font-size: 11px;
+      color: #fde68a;
+      background: rgba(245, 158, 11, 0.1);
+      border: 1px solid rgba(245, 158, 11, 0.28);
+      border-radius: 6px;
+      padding: 4px 7px;
+    }
+    .ai-foot {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      font-size: 10.5px;
+      color: var(--muted);
+    }
+    .prog-bar {
+      width: 100%;
+      height: 6px;
+      background: rgba(30, 41, 59, 0.9);
+      border-radius: 999px;
+      overflow: hidden;
+    }
+    .prog-fill {
+      height: 100%;
+      background: linear-gradient(90deg, #ea580c, #22c55e);
+      transition: width 0.25s ease;
+    }
+    .prog-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .prog-step-title { font-size: 12.5px; font-weight: 700; color: #f8fafc; }
+    .prog-step-phase { font-size: 10.5px; color: var(--cyan); font-weight: 700; }
+    .list-stack {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .timer-row, .deal-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 4px 6px;
+      background: rgba(15, 23, 42, 0.72);
+      border: 1px solid rgba(148, 163, 184, 0.14);
+      border-radius: 6px;
+      font-size: 11.5px;
+    }
+    .timer-row.urgent { border-color: rgba(239, 68, 68, 0.65); color: #fecaca; }
+    .timer-rem { font-family: ui-monospace, Consolas, monospace; font-weight: 800; color: var(--amber); }
+    .timer-row.urgent .timer-rem { color: var(--red); }
+    .switch-pills { display: flex; flex-wrap: wrap; gap: 4px; }
+    .sw-pill {
+      padding: 3px 7px;
+      border-radius: 6px;
+      font-size: 11px;
+      font-weight: 700;
+      cursor: pointer;
+      border: 1px solid rgba(148, 163, 184, 0.3);
+      background: rgba(30, 41, 59, 0.85);
+      color: #cbd5e1;
+    }
+    .sw-pill.on {
+      background: rgba(34, 197, 94, 0.22);
+      border-color: rgba(34, 197, 94, 0.65);
+      color: #86efac;
+    }
+    .muted { color: var(--muted); font-size: 11.5px; }
+    .mini-hide { display: flex; }
+    body.mini-mode .mini-hide { display: none !important; }
+  </style>
+</head>
+<body>
+  <div class="hud-shell" id="hudShell">
+    <header class="hud-header">
+      <div class="hud-brand">
+        <span class="hud-dot" id="hudConnDot"></span>
+        <span>⚔️ RUST HUD</span>
+      </div>
+      <div class="hud-meta" id="hudServerMeta">Connecting...</div>
+      <div class="hud-actions">
+        <button type="button" class="hud-btn" id="hudMiniToggleBtn" title="Toggle Compact / Full HUD">Mini</button>
+        <button type="button" class="hud-btn" id="hudOpenMainBtn" title="Open Full Companion Dashboard">↗</button>
+      </div>
+    </header>
+
+    <section class="hud-card alarm-hot" id="hudAlarmCard" style="display:none;">
+      <div class="hud-card-title">
+        <span>🚨 ACTIVE SMART ALARMS</span>
+        <span class="badge danger" id="hudAlarmCount">0</span>
+      </div>
+      <div class="list-stack" id="hudAlarmList"></div>
+    </section>
+
+    <section class="hud-card" id="hudAiCard">
+      <div class="hud-card-title">
+        <span>🤖 AI TACTICAL COACH</span>
+        <span class="badge safe" id="hudAiThreatBadge">STANDBY</span>
+      </div>
+      <div class="ai-headline" id="hudAiHeadline">Waiting for live scan or question...</div>
+      <div class="ai-action" id="hudAiAction">Start Live Watch in the AI &amp; Wipe tab or press Alt+G in Launch-Rust-Overlay.bat.</div>
+      <ul class="ai-bullets mini-hide" id="hudAiBullets"></ul>
+      <div class="ai-next mini-hide" id="hudAiNext" style="display:none;"></div>
+      <div class="ai-foot">
+        <span id="hudAiMeta">No scan yet</span>
+        <button type="button" class="hud-btn accent" id="hudCopyCalloutBtn" style="display:none;">📋 Copy Callout</button>
+      </div>
+    </section>
+
+    <section class="hud-card" id="hudWipeCard">
+      <div class="hud-card-title">
+        <span>🎯 WIPE PROGRESSION</span>
+        <span id="hudWipeCount">0 / 20</span>
+      </div>
+      <div class="prog-bar"><div class="prog-fill" id="hudWipeFill" style="width:0%;"></div></div>
+      <div class="prog-row">
+        <div>
+          <div class="prog-step-phase" id="hudWipeNextPhase">Phase 1</div>
+          <div class="prog-step-title" id="hudWipeNextTitle">Bag + Bow + Starter 2x1</div>
+        </div>
+        <button type="button" class="hud-btn ok" id="hudCompleteNextBtn">✓ Done</button>
+      </div>
+    </section>
+
+    <section class="hud-card" id="hudTimersCard">
+      <div class="hud-card-title">
+        <span>⏱️ ACTIVE TIMERS</span>
+        <span id="hudTimersCount">0</span>
+      </div>
+      <div class="list-stack" id="hudTimersList">
+        <div class="muted">No active timers running.</div>
+      </div>
+    </section>
+
+    <section class="hud-card mini-hide" id="hudSwitchesCard" style="display:none;">
+      <div class="hud-card-title">
+        <span>⚡ QUICK SMART SWITCHES</span>
+        <span class="muted">Rust+</span>
+      </div>
+      <div class="switch-pills" id="hudSwitchesList"></div>
+    </section>
+
+    <section class="hud-card mini-hide" id="hudMarketCard" style="display:none;">
+      <div class="hud-card-title">
+        <span>💰 MARKET DEAL ALERTS</span>
+        <span id="hudMarketCount">0</span>
+      </div>
+      <div class="list-stack" id="hudMarketList"></div>
+    </section>
+  </div>
+
+  <script>
+    const WIPE_STEPS = [
+      { id: 'p1_bag_bow', phase: 'Phase 1 • Spawn & Starter', title: 'Sleeping Bag + Hunting Bow + Bandages' },
+      { id: 'p1_starter_2x1', phase: 'Phase 1 • Spawn & Starter', title: 'Build Stone 2x1 Airlock + TC + Sheet Doors' },
+      { id: 'p1_furnace', phase: 'Phase 1 • Spawn & Starter', title: 'Craft Small Furnace + Smelt Metal Doors' },
+      { id: 'p1_wb1', phase: 'Phase 1 • Spawn & Starter', title: 'Place Workbench Lv.1 + Crossbow / Nailgun' },
+      { id: 'p2_green_card', phase: 'Phase 2 • T1 Monuments & Cards', title: 'Grab Green Keycard + Fuses (Oxum/Super/Gas)' },
+      { id: 'p2_blue_card', phase: 'Phase 2 • T1 Monuments & Cards', title: 'Run Sewer/Harbor/Sat Dish for Blue Keycard' },
+      { id: 'p2_recycle_run', phase: 'Phase 2 • T1 Monuments & Cards', title: 'Scrap Recycle Run (500+ Scrap + HQM)' },
+      { id: 'p2_wb2', phase: 'Phase 2 • T1 Monuments & Cards', title: 'Upgrade to Workbench Lv.2 + Med Syringe BP' },
+      { id: 'p3_t2_guns', phase: 'Phase 3 • T2 Guns & Honeycomb', title: 'Craft / Research SAR, Thompson or Custom + Roadsign' },
+      { id: 'p3_honeycomb', phase: 'Phase 3 • T2 Guns & Honeycomb', title: 'Honeycomb Core + Roof Bunkers + Garage Doors' },
+      { id: 'p3_red_card', phase: 'Phase 3 • T2 Guns & Honeycomb', title: 'Run Water/Train/Power/Airfield for Red Keycard' },
+      { id: 'p3_electric', phase: 'Phase 3 • T2 Guns & Honeycomb', title: 'Wire Solar/Wind Power + Smart Alarm + Auto-Turret' },
+      { id: 'p4_oil_rig', phase: 'Phase 4 • T3 Oil / Cargo / Launch', title: 'Clear Small/Large Oil Rig or Cargo Ship' },
+      { id: 'p4_wb3', phase: 'Phase 4 • T3 Oil / Cargo / Launch', title: 'Place Workbench Lv.3 + Metal Facemask / AK / Bolty' },
+      { id: 'p4_ore_tea', phase: 'Phase 4 • T3 Oil / Cargo / Launch', title: 'Brew Pure Ore Tea (+50% Sulfur) + Farm Sulfur Nodes' },
+      { id: 'p4_compound', phase: 'Phase 4 • T3 Oil / Cargo / Launch', title: 'Place External TCs + High External Walls + Large Furnace' },
+      { id: 'p5_raid_boom', phase: 'Phase 5 • Raid Dominance', title: 'Craft Raid Boom (Rockets / C4 / Explo Ammo)' },
+      { id: 'p5_bradley_heli', phase: 'Phase 5 • Raid Dominance', title: 'Take Bradley APC or Patrol Helicopter' },
+      { id: 'p5_rival_raid', phase: 'Phase 5 • Raid Dominance', title: 'Execute Main Neighbor / Rival Base Raid' },
+      { id: 'p5_hqm_core', phase: 'Phase 5 • Raid Dominance', title: 'Armored HQM Core + Full Offline Turret Defense' }
+    ];
+
+    let liveState = null;
+    let currentNextStepId = null;
+
+    function escapeHtml(str) {
+      return String(str ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+    }
+
+    function getPinHeaders() {
+      const headers = { 'Content-Type': 'application/json' };
+      try {
+        const pin = localStorage.getItem('rustSquadPin') || '';
+        if (pin) headers['X-Squad-Pin'] = pin;
+      } catch (_) {}
+      return headers;
+    }
+
+    function formatClock(sec) {
+      const s = Math.max(0, Math.floor(sec));
+      const h = Math.floor(s / 3600);
+      const m = Math.floor((s % 3600) / 60);
+      const r = s % 60;
+      const pad = (n) => String(n).padStart(2, '0');
+      return h > 0 ? `${h}:${pad(m)}:${pad(r)}` : `${pad(m)}:${pad(r)}`;
+    }
+
+    function renderHud() {
+      const st = liveState || {};
+      const tel = st.rustPlusTelemetry || {};
+      const info = tel.serverInfo || null;
+      const time = tel.time || null;
+
+      // Header metadata
+      const metaParts = [];
+      if (time && time.formatted) metaParts.push(`${time.isDay ? '☀️' : '🌙'} ${time.formatted}`);
+      if (info && info.players !== undefined) metaParts.push(`👥 ${info.players}/${info.maxPlayers || '?'}`);
+      if (!metaParts.length) metaParts.push(st.squadName || 'RUST SQUAD');
+      document.getElementById('hudServerMeta').textContent = metaParts.join(' • ');
+
+      // Active Smart Alarms
+      const devices = Array.isArray(tel.smartDevices) ? tel.smartDevices : [];
+      const hotAlarms = devices.filter((d) => d.entityType === 'alarm' && d.active);
+      const alarmCard = document.getElementById('hudAlarmCard');
+      if (hotAlarms.length > 0) {
+        alarmCard.style.display = '';
+        document.getElementById('hudAlarmCount').textContent = `${hotAlarms.length} HOT`;
+        document.getElementById('hudAlarmList').innerHTML = hotAlarms
+          .map((a) => `<div class="timer-row urgent"><span>🚨 ${escapeHtml(a.name || ('Alarm #' + a.entityId))}</span><strong>ACTIVE</strong></div>`)
+          .join('');
+      } else {
+        alarmCard.style.display = 'none';
+      }
+
+      // Quick Smart Switches
+      const switches = devices.filter((d) => d.entityType === 'switch');
+      const swCard = document.getElementById('hudSwitchesCard');
+      if (switches.length > 0) {
+        swCard.style.display = '';
+        document.getElementById('hudSwitchesList').innerHTML = switches
+          .slice(0, 8)
+          .map((sw) => `<button type="button" class="sw-pill ${sw.active ? 'on' : ''}" data-eid="${escapeHtml(sw.entityId)}" data-next="${sw.active ? '0' : '1'}">⚡ ${escapeHtml(sw.name || ('#' + sw.entityId))}: ${sw.active ? 'ON' : 'OFF'}</button>`)
+          .join('');
+      } else {
+        swCard.style.display = 'none';
+      }
+
+      // Live AI Coach Card
+      const adv = st.aiLatestAdvice || null;
+      const badgeEl = document.getElementById('hudAiThreatBadge');
+      const headEl = document.getElementById('hudAiHeadline');
+      const actEl = document.getElementById('hudAiAction');
+      const bulEl = document.getElementById('hudAiBullets');
+      const nextEl = document.getElementById('hudAiNext');
+      const metaEl = document.getElementById('hudAiMeta');
+      const copyBtn = document.getElementById('hudCopyCalloutBtn');
+      if (adv) {
+        const threat = ['safe', 'caution', 'danger', 'opportunity'].includes(adv.threatLevel) ? adv.threatLevel : 'safe';
+        badgeEl.className = `badge ${threat}`;
+        badgeEl.textContent = `${threat.toUpperCase()} • ${String(adv.screenType || 'live').toUpperCase()}`;
+        headEl.textContent = adv.headline || 'Tactical Update';
+        actEl.textContent = adv.action || '';
+        const bullets = Array.isArray(adv.bullets) ? adv.bullets : [];
+        bulEl.innerHTML = bullets.map((b) => `<li>${escapeHtml(b)}</li>`).join('');
+        bulEl.style.display = bullets.length ? '' : 'none';
+        if (adv.nextProgressionStep) {
+          nextEl.style.display = '';
+          nextEl.textContent = `🎯 Next: ${adv.nextProgressionStep}`;
+        } else {
+          nextEl.style.display = 'none';
+        }
+        const ageSec = adv.analyzedAt ? Math.max(0, Math.round((Date.now() - adv.analyzedAt) / 1000)) : 0;
+        const ageLabel = ageSec < 60 ? `${ageSec}s ago` : `${Math.round(ageSec / 60)}m ago`;
+        metaEl.textContent = `${adv.model || 'gemini-3.8-flash'} • ${adv.source || 'live'} • ${ageLabel}`;
+        if (adv.callout) {
+          copyBtn.style.display = '';
+          copyBtn.dataset.callout = adv.callout;
+        } else {
+          copyBtn.style.display = 'none';
+        }
+      } else {
+        badgeEl.className = 'badge safe';
+        badgeEl.textContent = 'STANDBY';
+        headEl.textContent = 'Waiting for live scan or question...';
+        actEl.textContent = 'Start Live Watch in AI & Wipe tab or press Alt+G in Launch-Rust-Overlay.bat.';
+        bulEl.innerHTML = '';
+        nextEl.style.display = 'none';
+        metaEl.textContent = 'No scan yet';
+        copyBtn.style.display = 'none';
+      }
+
+      // Wipe Progression
+      const doneSet = new Set(Array.isArray(st.wipeProgression?.completedStepIds) ? st.wipeProgression.completedStepIds : []);
+      const doneCount = WIPE_STEPS.filter((s) => doneSet.has(s.id)).length;
+      const pct = Math.round((doneCount / WIPE_STEPS.length) * 100);
+      document.getElementById('hudWipeCount').textContent = `${doneCount} / ${WIPE_STEPS.length} (${pct}%)`;
+      document.getElementById('hudWipeFill').style.width = `${pct}%`;
+      const nextStep = WIPE_STEPS.find((s) => !doneSet.has(s.id)) || null;
+      const doneBtn = document.getElementById('hudCompleteNextBtn');
+      if (nextStep) {
+        currentNextStepId = nextStep.id;
+        document.getElementById('hudWipeNextPhase').textContent = nextStep.phase;
+        document.getElementById('hudWipeNextTitle').textContent = nextStep.title;
+        doneBtn.style.display = '';
+      } else {
+        currentNextStepId = null;
+        document.getElementById('hudWipeNextPhase').textContent = 'WIPE DOMINATED';
+        document.getElementById('hudWipeNextTitle').textContent = '🏆 All 20 Wipe Milestones Completed!';
+        doneBtn.style.display = 'none';
+      }
+
+      // Market Deal Alerts
+      const alerts = Array.isArray(st.marketAlerts) ? st.marketAlerts.slice(0, 3) : [];
+      const mktCard = document.getElementById('hudMarketCard');
+      if (alerts.length > 0) {
+        mktCard.style.display = '';
+        document.getElementById('hudMarketCount').textContent = String(alerts.length);
+        document.getElementById('hudMarketList').innerHTML = alerts
+          .map((m) => `<div class="deal-row"><span>🛒 <strong>${escapeHtml(m.quantity)}x ${escapeHtml(m.itemName)}</strong></span><span style="color:#86efac;">${escapeHtml(m.costPerItem)} ${escapeHtml(m.currencyName)} [${escapeHtml(m.grid || '?')}]</span></div>`)
+          .join('');
+      } else {
+        mktCard.style.display = 'none';
+      }
+
+      renderTimersOnly();
+    }
+
+    function renderTimersOnly() {
+      const timers = Array.isArray(liveState?.activeTimers) ? liveState.activeTimers : [];
+      const now = Date.now();
+      const running = timers
+        .map((t) => {
+          const remSec = t.paused ? Math.max(0, Number(t.remainingSec || 0)) : Math.max(0, Math.ceil((Number(t.endsAt || 0) - now) / 1000));
+          return { ...t, remSec };
+        })
+        .filter((t) => t.remSec > 0)
+        .sort((a, b) => a.remSec - b.remSec)
+        .slice(0, 5);
+      document.getElementById('hudTimersCount').textContent = String(running.length);
+      const listEl = document.getElementById('hudTimersList');
+      if (!running.length) {
+        listEl.innerHTML = '<div class="muted">No active timers running.</div>';
+        return;
+      }
+      listEl.innerHTML = running
+        .map((t) => `<div class="timer-row ${t.remSec <= 60 ? 'urgent' : ''}"><span>${t.paused ? '⏸️ ' : '⏱️ '}${escapeHtml(t.name || 'Timer')}</span><span class="timer-rem">${formatClock(t.remSec)}</span></div>`)
+        .join('');
+    }
+
+    async function completeNextMilestone() {
+      if (!currentNextStepId || !liveState) return;
+      const prev = liveState.wipeProgression || { wipeGoal: 'solo_duo_snowball', completedStepIds: [], notes: '' };
+      const nextIds = Array.from(new Set([...(prev.completedStepIds || []), currentNextStepId]));
+      const nextProg = { ...prev, completedStepIds: nextIds, updatedAt: Date.now() };
+      liveState.wipeProgression = nextProg;
+      renderHud();
+      try {
+        await fetch('/api/state', {
+          method: 'POST',
+          headers: getPinHeaders(),
+          body: JSON.stringify({ wipeProgression: nextProg })
+        });
+      } catch (_) {}
+    }
+
+    async function toggleSwitch(eid, nextActive) {
+      try {
+        await fetch('/api/shops/rustplus/smart-switch', {
+          method: 'POST',
+          headers: getPinHeaders(),
+          body: JSON.stringify({ entityId: eid, active: nextActive })
+        });
+      } catch (_) {}
+    }
+
+    document.getElementById('hudMiniToggleBtn').addEventListener('click', (e) => {
+      document.body.classList.toggle('mini-mode');
+      e.currentTarget.textContent = document.body.classList.contains('mini-mode') ? 'Full' : 'Mini';
+    });
+
+    document.getElementById('hudOpenMainBtn').addEventListener('click', () => {
+      window.open('/', '_blank', 'noopener');
+    });
+
+    document.getElementById('hudCompleteNextBtn').addEventListener('click', completeNextMilestone);
+
+    document.getElementById('hudCopyCalloutBtn').addEventListener('click', async (e) => {
+      const txt = e.currentTarget.dataset.callout || '';
+      if (!txt) return;
+      try {
+        await navigator.clipboard.writeText(txt);
+        e.currentTarget.textContent = '✓ Copied';
+        setTimeout(() => { e.currentTarget.textContent = '📋 Copy Callout'; }, 1400);
+      } catch (_) {}
+    });
+
+    document.getElementById('hudSwitchesList').addEventListener('click', (e) => {
+      const btn = e.target.closest('.sw-pill');
+      if (!btn) return;
+      toggleSwitch(btn.dataset.eid, btn.dataset.next === '1');
+    });
+
+    async function bootOverlay() {
+      const dot = document.getElementById('hudConnDot');
+      try {
+        const res = await fetch('/api/state');
+        if (res.ok) {
+          const data = await res.json();
+          if (data && data.state) {
+            liveState = data.state;
+            renderHud();
+          }
+        }
+      } catch (_) {}
+
+      try {
+        const es = new EventSource('/api/events');
+        es.onopen = () => { dot.className = 'hud-dot live'; };
+        es.onmessage = (ev) => {
+          try {
+            const msg = JSON.parse(ev.data);
+            if (msg && msg.state) {
+              liveState = msg.state;
+              dot.className = 'hud-dot live';
+              renderHud();
+            }
+          } catch (_) {}
+        };
+        es.onerror = () => { dot.className = 'hud-dot err'; };
+      } catch (_) {
+        dot.className = 'hud-dot err';
+      }
+
+      setInterval(renderTimersOnly, 1000);
+    }
+
+    bootOverlay();
+  </script>
+</body>
+</html>

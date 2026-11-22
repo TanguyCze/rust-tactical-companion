@@ -7,7 +7,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@600;700&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;700;800&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="css/styles.css?v=20261120c" />
+  <link rel="stylesheet" href="css/styles.css?v=20261122a" />
 </head>
 <body>
 
@@ -42,6 +42,9 @@
       <div class="header-controls">
         <button id="openQuickJumpBtn" type="button" class="btn btn-sm" style="border-color:rgba(56,189,248,0.45); color:#bae6fd;" title="Instant Cross-Tab Command Palette (Ctrl+K)">
           🔍 Jump <span style="opacity:0.65; font-size:10px; font-family:var(--font-mono);">Ctrl+K</span>
+        </button>
+        <button id="openOverlayHudBtn" type="button" class="btn btn-sm" style="border-color:rgba(168,85,247,0.55); color:#e9d5ff; background:rgba(168,85,247,0.14);" title="Launch Always-On-Top Web HUD Overlay (Picture-in-Picture or Popup)">
+          🖥️ HUD Overlay
         </button>
         <span id="hudWipeClockBadge" class="hud-clock-badge" style="display:none;" title="In-game Rust day/night clock"></span>
         <button id="hudRustPlusPill" type="button" class="btn btn-sm" style="display:none; background:rgba(16,185,129,0.14); border-color:rgba(52,211,153,0.45); color:#a7f3d0; font-family:var(--font-mono); font-size:11px;" title="Live Rust+ Telemetry — click to open Tactical Map &amp; Shops"></button>
@@ -84,6 +87,9 @@
       </button>
       <button type="button" class="nav-tab" data-tab="tab-timers">
         ⏱️ Timers <span id="navTimerCount" class="nav-badge">0</span> <span class="nav-shortcut-hint">Alt+6</span>
+      </button>
+      <button type="button" class="nav-tab" data-tab="tab-ai">
+        🤖 AI &amp; Wipe <span class="nav-badge" style="background:rgba(168,85,247,0.22); color:#e9d5ff;">WATCHER + R++</span> <span class="nav-shortcut-hint">Alt+7</span>
       </button>
     </div>
   </nav>
@@ -1304,6 +1310,24 @@
               <button type="button" class="filter-pill" data-scat="progression">⚙️ WB/Ind</button>
             </div>
             <div id="rpShopSummaryBar" style="font-size:11px; font-family:var(--font-mono); color:var(--text-secondary); margin-bottom:8px;"></div>
+            <details id="rpMarketSubsBox" style="margin-bottom:10px; padding:8px 10px; border-radius:6px; background:rgba(15,23,42,0.65); border:1px solid rgba(34,197,94,0.35);">
+              <summary style="cursor:pointer; font-size:11.5px; font-weight:700; color:#86efac; display:flex; justify-content:space-between; align-items:center;">
+                <span>🔔 Live Market Subscriptions &amp; Deal Alerts</span>
+                <span id="rpMarketSubsCountBadge" style="font-size:10px; font-family:var(--font-mono); color:#bbf7d0;">0 active</span>
+              </summary>
+              <div style="display:flex; gap:5px; flex-wrap:wrap; margin-top:8px;">
+                <input id="rpSubItemInput" type="text" class="input" style="flex:1.4; min-width:110px; font-size:11.5px;" placeholder="Item (e.g. Sulfur, AK, Pure Ore Tea)" />
+                <input id="rpSubMaxPriceInput" type="number" min="0" class="input" style="width:82px; font-size:11.5px;" placeholder="Max cost" title="Max cost per item (0 = any price)" />
+                <input id="rpSubCurrencyInput" type="text" class="input" style="flex:0.8; min-width:85px; font-size:11.5px;" placeholder="Currency (Scrap)" />
+                <label style="display:flex; align-items:center; gap:4px; font-size:11px; cursor:pointer;" title="Also post deal alert into Rust in-game team chat">
+                  <input id="rpSubNotifyChatCb" type="checkbox" />
+                  <span>💬 Chat</span>
+                </label>
+                <button id="rpSubAddBtn" type="button" class="btn btn-sm btn-primary">+ Alert</button>
+              </div>
+              <div id="rpMarketSubsList" style="display:flex; flex-direction:column; gap:5px; margin-top:8px;"></div>
+              <div id="rpMarketAlertsList" style="display:flex; flex-direction:column; gap:4px; margin-top:8px;"></div>
+            </details>
             <div id="rpShopResultsList" style="display:flex; flex-direction:column; gap:8px; max-height:620px; overflow-y:auto;"></div>
           </div>
 
@@ -1353,7 +1377,7 @@
                   <span id="rpTeamChatCountBadge" style="font-size:10px; font-family:var(--font-mono); color:#7dd3fc;"></span>
                 </summary>
                 <div style="font-size:10px; font-family:var(--font-mono); color:#c4b5fd; margin-top:4px;">
-                  Bot cmds: <code>!shops &lt;item&gt;</code> • <code>!raid &lt;qty&gt; &lt;target&gt;</code> • <code>!events</code> • <code>!time</code> • <code>!pop</code> • <code>!upkeep</code> • <code>!timers</code> • <code>!on &lt;name&gt;</code>
+                  Bot cmds: <code>!shops &lt;item&gt;</code> • <code>!raid &lt;qty&gt; &lt;target&gt;</code> • <code>!ai &lt;question&gt;</code> • <code>!events</code> • <code>!time</code> • <code>!pop</code> • <code>!upkeep</code> • <code>!timers</code> • <code>!on &lt;name&gt; [5m]</code>
                 </div>
                 <div id="rpTeamChatList" style="max-height:135px; overflow-y:auto; margin:6px 0; padding:6px 8px; border-radius:4px; background:rgba(9,14,22,0.75); font-size:11.5px; display:flex; flex-direction:column; gap:4px;"></div>
                 <div style="display:flex; gap:4px; flex-wrap:wrap; margin-bottom:6px;">
@@ -1439,6 +1463,145 @@
       </div>
     </section>
 
+    <!-- ==================================================================
+         TAB 7: LIVE AI IN-GAME WATCHER, WIPE ROADMAP & RIVAL TRACKER
+         ================================================================== -->
+    <section id="tab-ai" class="tab-panel">
+      <div class="grid-2 ai-workspace-grid">
+        <!-- Left Column: Live AI In-Game Watcher & Tactical Coach -->
+        <div style="display:flex; flex-direction:column; gap:16px;">
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">🤖 Live AI In-Game Watcher &amp; Tactical Coach</h2>
+                <div class="card-subtitle">Watches your Rust window, reads loot/HUD/map/base screens + live Rust+ telemetry &amp; syncs callouts to HUD Overlay</div>
+              </div>
+              <span id="aiKeyStatusBadge" class="nav-badge" style="border:1px solid rgba(148,163,184,0.35);">KEY: CHECKING...</span>
+            </div>
+
+            <div class="ai-controls-bar">
+              <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center; width:100%;">
+                <select id="aiModelSelect" class="select" aria-label="Gemini AI Model" style="font-size:12px; min-width:170px;">
+                  <option value="gemini-3.8-flash">⚡ Gemini 3.8 Flash (Balanced)</option>
+                  <option value="gemini-3.5-flash-lite">🚀 Gemini 3.5 Flash-Lite (Fastest)</option>
+                  <option value="gemini-4-argon">🧠 Gemini 4 Argon (Deep Strategy)</option>
+                </select>
+                <select id="aiIntervalSelect" class="select" aria-label="Live watch interval" style="font-size:12px;">
+                  <option value="8">Every 8s</option>
+                  <option value="12" selected>Every 12s</option>
+                  <option value="20">Every 20s</option>
+                  <option value="30">Every 30s</option>
+                </select>
+                <label style="display:flex; align-items:center; gap:5px; font-size:12px; cursor:pointer; white-space:nowrap;">
+                  <input id="aiVoiceToggleCb" type="checkbox" />
+                  <span>🔊 Voice Callouts</span>
+                </label>
+              </div>
+              <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center; width:100%;">
+                <button id="aiStartWatchBtn" type="button" class="btn btn-primary btn-sm">👁️ Start Live Window Watch</button>
+                <button id="aiScanNowBtn" type="button" class="btn btn-sm" style="border-color:rgba(56,189,248,0.5); color:#bae6fd;">📸 Scan Frame Now</button>
+                <input id="aiUploadImageInput" type="file" accept="image/png,image/jpeg,image/webp" style="display:none;" />
+                <button id="aiUploadImageBtn" type="button" class="btn btn-sm">🖼️ Upload / Ctrl+V Shot</button>
+                <button id="aiOpenOverlayShortcutBtn" type="button" class="btn btn-sm" style="border-color:rgba(168,85,247,0.55); color:#e9d5ff;">🖥️ Open Web HUD</button>
+              </div>
+            </div>
+
+            <div id="aiWatchStatusText" class="ai-status-line">
+              Standby — press <strong>Start Live Window Watch</strong> (localhost/HTTPS), paste a screenshot (<code>Ctrl+V</code>), or run <code>Launch-Rust-Overlay.bat</code> on Windows to auto-load your POE2 Companion Gemini key and watch Rust directly with a click-through overlay!
+            </div>
+
+            <div class="ai-desktop-hint">
+              <strong>🖥️ Native Windows Click-Through Overlay + Auto POE2 Key:</strong> Double-click <code>Launch-Rust-Overlay.bat</code> in your repo folder. It loads your existing POE2 Companion Gemini API key locally in memory, watches Rust directly (<code>Alt+G</code> instant scan, <code>Alt+W</code> auto-watch, <code>F9</code> show/hide, <code>Alt+L</code> lock click-through), and pushes live callouts right here and to your duo!
+            </div>
+
+            <!-- Live Advice Card -->
+            <div id="aiAdviceCard" class="ai-advice-card">
+              <div class="ai-advice-top">
+                <span id="aiAdviceThreatBadge" class="ai-threat-badge safe">STANDBY</span>
+                <span id="aiAdviceMeta" style="font-size:11px; font-family:var(--font-mono); color:var(--text-secondary);">No scan yet</span>
+              </div>
+              <div id="aiAdviceHeadline" class="ai-advice-headline">Ready to coach your wipe</div>
+              <div id="aiAdviceAction" class="ai-advice-action">Ask a tactical question below, paste a screenshot (Ctrl+V), or start Live Watch to receive real-time threat, raid, loot, and wipe progression callouts.</div>
+              <ul id="aiAdviceBullets" class="ai-advice-bullets"></ul>
+              <div id="aiAdviceNextStep" class="ai-advice-next" style="display:none;"></div>
+              <div id="aiAdviceCalloutRow" class="ai-advice-callout-row" style="display:none;">
+                <span id="aiAdviceCalloutText" style="font-family:var(--font-mono); font-size:11.5px; color:#bae6fd;"></span>
+                <button id="aiCopyCalloutBtn" type="button" class="btn btn-sm">📋 Copy</button>
+              </div>
+            </div>
+
+            <!-- Tactical Ask Input + Quick Prompts -->
+            <div style="margin-top:12px; display:flex; flex-direction:column; gap:8px;">
+              <div style="display:flex; gap:6px;">
+                <input id="aiAskInput" type="text" class="input" style="flex:1; font-size:12.5px;" placeholder="Ask AI Coach (e.g. Best next monument with Blue card? Fastest raid path for 2x2 stone?)..." />
+                <button id="aiAskBtn" type="button" class="btn btn-primary btn-sm">⚡ Ask AI</button>
+              </div>
+              <div class="filter-pills" id="aiQuickAskPills">
+                <button type="button" class="filter-pill ai-quick-ask" data-q="Based on our current wipe progress, keycards, and live server pop/clock, what is the single highest-value next move right now?">🎯 Next Best Move</button>
+                <button type="button" class="filter-pill ai-quick-ask" data-q="Give me a fast Solo/Duo priority checklist before logging off tonight to survive an offline raid.">🛡️ Offline Raid Prep</button>
+                <button type="button" class="filter-pill ai-quick-ask" data-q="What should I recycle vs keep for Tier 2/3 crafting and HQM upkeep?">♻️ Recycle Priority</button>
+                <button type="button" class="filter-pill ai-quick-ask" data-q="Give me optimal sulfur farming and raid boom plan using Pure Ore Tea and our current raid queue.">💥 Raid Boom Plan</button>
+              </div>
+            </div>
+
+            <!-- Recent AI History -->
+            <details style="margin-top:12px;">
+              <summary style="cursor:pointer; font-size:11.5px; font-weight:700; color:var(--text-secondary);">📜 Recent AI Tactical History (<span id="aiHistoryCount">0</span>)</summary>
+              <div id="aiHistoryList" style="display:flex; flex-direction:column; gap:6px; margin-top:8px; max-height:220px; overflow-y:auto;"></div>
+            </details>
+          </div>
+        </div>
+
+        <!-- Right Column: Wipe Progression Roadmap + BattleMetrics Rival Watchlist -->
+        <div style="display:flex; flex-direction:column; gap:16px;">
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">🎯 Wipe Progression Roadmap</h2>
+                <div class="card-subtitle">Synced with your squad, AI Coach &amp; In-Game Overlay (Day 1 → Endgame)</div>
+              </div>
+              <div style="display:flex; gap:6px; align-items:center;">
+                <select id="wipeGoalSelect" class="select" aria-label="Wipe Goal Style" style="font-size:11.5px; padding:4px 8px;">
+                  <option value="solo_duo_snowball">Solo/Duo Snowball</option>
+                  <option value="oil_cargo_rush">Oil / Cargo Rush</option>
+                  <option value="farm_raid_empire">Tea Farm &amp; Raid Empire</option>
+                  <option value="stealth_under_radar">Stealth Under-Radar</option>
+                </select>
+                <button id="resetWipeProgressBtn" type="button" class="btn btn-sm" title="Reset wipe checklist for a fresh wipe">🔄 Reset</button>
+              </div>
+            </div>
+            <div id="wipeProgressSummary" class="wipe-progress-summary"></div>
+            <div id="wipeProgressionList" class="wipe-progression-list"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">👁️ BattleMetrics Rival &amp; Neighbor Watchlist</h2>
+                <div class="card-subtitle">Track enemy clans &amp; neighbors online/offline status live via BattleMetrics</div>
+              </div>
+              <button id="bmRefreshWatchlistBtn" type="button" class="btn btn-sm" style="border-color:rgba(56,189,248,0.5); color:#bae6fd;">🔄 Refresh Live</button>
+            </div>
+            <div style="display:flex; gap:6px; flex-wrap:wrap; margin-bottom:8px;">
+              <input id="bmServerSearchInput" type="search" class="input" style="flex:1; min-width:160px; font-size:12px;" placeholder="Search BattleMetrics server name or paste server ID..." />
+              <button id="bmServerSearchBtn" type="button" class="btn btn-sm btn-primary">🔍 Find Server</button>
+            </div>
+            <div id="bmServerSearchResults" style="display:none; flex-direction:column; gap:4px; margin-bottom:8px; max-height:140px; overflow-y:auto;"></div>
+            <div id="bmServerStatusLabel" style="font-family:var(--font-mono); font-size:11px; color:var(--text-secondary); margin-bottom:8px;">No BattleMetrics server linked yet.</div>
+            <div style="display:flex; gap:6px; flex-wrap:wrap; margin-bottom:8px;">
+              <input id="bmAddRivalInput" type="text" class="input" style="flex:1; min-width:150px; font-size:12px;" placeholder="Add rival/neighbor player name or clan tag..." />
+              <button id="bmAddRivalBtn" type="button" class="btn btn-sm btn-primary">+ Track Rival</button>
+            </div>
+            <div id="bmWatchlistRows" style="display:flex; flex-direction:column; gap:5px; margin-bottom:8px;"></div>
+            <details>
+              <summary style="cursor:pointer; font-size:11.5px; font-weight:700; color:var(--text-secondary);">👥 Live Online Players on Server (<span id="bmOnlinePlayersCount">0</span>)</summary>
+              <div id="bmOnlinePlayersList" style="display:flex; flex-wrap:wrap; gap:4px; margin-top:8px; max-height:160px; overflow-y:auto;"></div>
+            </details>
+          </div>
+        </div>
+      </div>
+    </section>
+
   </main>
 
   <!-- ====================================================================
@@ -1489,6 +1652,25 @@
           </label>
           <div id="discordTestStatusMsg" style="font-family: var(--font-mono); font-size: 11px; color: var(--text-secondary); min-height: 14px;"></div>
         </div>
+        <div style="background: rgba(168, 85, 247, 0.08); border: 1px solid rgba(168, 85, 247, 0.35); border-radius: 6px; padding: 10px 12px; display: flex; flex-direction: column; gap: 9px;">
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
+            <span style="font-size: 11px; font-weight: 700; color: #e9d5ff; font-family: var(--font-mono);">🤖 GEMINI AI WATCHER &amp; COACH API KEY</span>
+            <span id="settingGeminiStatus" style="font-size: 10.5px; font-family: var(--font-mono); color: var(--text-secondary);">Not configured</span>
+          </div>
+          <div>
+            <label style="display:block; font-size:11px; color:var(--text-secondary); margin-bottom:4px;">GEMINI API KEY (Stored server-side only — never sent back to browser. Same key as POE2 Companion works!)</label>
+            <input id="settingGeminiApiKey" type="password" class="input" style="width: 100%;" placeholder="AIza... (Leave blank to keep existing key)" />
+          </div>
+          <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+            <select id="settingGeminiModel" class="select" aria-label="Default Gemini Model" style="flex:1; min-width:170px; font-size:12px;">
+              <option value="gemini-3.8-flash">⚡ Gemini 3.8 Flash (Balanced)</option>
+              <option value="gemini-3.5-flash-lite">🚀 Gemini 3.5 Flash-Lite (Fastest)</option>
+              <option value="gemini-4-argon">🧠 Gemini 4 Argon (Deep Strategy)</option>
+            </select>
+            <button id="saveAiConfigBtn" type="button" class="btn btn-sm" style="border-color:rgba(168,85,247,0.65); color:#e9d5ff;">💾 Save AI Key</button>
+            <button id="clearAiKeyBtn" type="button" class="btn btn-sm" style="border-color:rgba(239,68,68,0.5); color:#fca5a5;">🗑️ Clear Key</button>
+          </div>
+        </div>
         <div style="display: flex; justify-content: flex-end; gap: 8px; margin-top: 8px;">
           <button id="testDiscordWebhookBtn" type="button" class="btn btn-sm" style="border-color:#5865F2; color:#a5b4fc;">📣 Test Discord Ping</button>
           <button id="saveSettingsBtn" type="button" class="btn btn-primary">💾 Save & Sync with Squad</button>
@@ -1509,7 +1691,7 @@
 
   <div id="tacticalToastRack" class="tactical-toast-rack" aria-live="polite"></div>
 
-  <script src="js/data.js?v=20261120c"></script>
-  <script src="js/app.js?v=20261120c"></script>
+  <script src="js/data.js?v=20261122a"></script>
+  <script src="js/app.js?v=20261122a"></script>
 </body>
 </html>

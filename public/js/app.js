@@ -117,11 +117,28 @@
     smartAutomation: {
       duskAutoSwitchIds: [],
       alarmDefenseSwitchIds: [],
+      offlineAutoSwitchIds: [],
       switchGroups: []
     },
     lastPolledAt: 0,
     lastStatus: '',
     mapSize: 4250
+  };
+
+  const DEFAULT_WIPE_PROGRESSION = {
+    wipeGoal: 'solo_duo_snowball',
+    completedStepIds: [],
+    notes: '',
+    updatedAt: 0
+  };
+
+  const DEFAULT_AI_COACH_CONFIG = {
+    model: 'gemini-3.8-flash',
+    intervalSec: 12,
+    voiceAlerts: false,
+    hasApiKey: false,
+    keySource: 'none',
+    keyHint: ''
   };
 
   const DEFAULT_RUSTPLUS_TELEMETRY = {
@@ -189,7 +206,13 @@
       serverId: '',
       serverName: '',
       watchlist: []
-    }
+    },
+    wipeProgression: { ...DEFAULT_WIPE_PROGRESSION },
+    marketSubscriptions: [],
+    marketAlerts: [],
+    aiCoachConfig: { ...DEFAULT_AI_COACH_CONFIG },
+    aiLatestAdvice: null,
+    aiAdviceHistory: []
   };
 
   let isServerConnected = false;
@@ -230,7 +253,17 @@
               ...DEFAULT_RUSTPLUS_SHOP_CONFIG.smartAutomation,
               ...(parsedSaved.rustPlusShopConfig?.smartAutomation || {})
             }
-          }
+          },
+          wipeProgression: {
+            ...DEFAULT_WIPE_PROGRESSION,
+            ...(parsedSaved.wipeProgression && typeof parsedSaved.wipeProgression === 'object' ? parsedSaved.wipeProgression : {}),
+            completedStepIds: Array.isArray(parsedSaved.wipeProgression?.completedStepIds) ? parsedSaved.wipeProgression.completedStepIds : []
+          },
+          marketSubscriptions: Array.isArray(parsedSaved.marketSubscriptions) ? parsedSaved.marketSubscriptions : [],
+          marketAlerts: Array.isArray(parsedSaved.marketAlerts) ? parsedSaved.marketAlerts : [],
+          aiCoachConfig: { ...DEFAULT_AI_COACH_CONFIG, ...(parsedSaved.aiCoachConfig || {}) },
+          aiLatestAdvice: parsedSaved.aiLatestAdvice || null,
+          aiAdviceHistory: Array.isArray(parsedSaved.aiAdviceHistory) ? parsedSaved.aiAdviceHistory : []
         };
       }
     }
@@ -247,17 +280,24 @@
   }
 
   let lastSyncedStateJson = '';
+  let lastNotifiedMarketAlertId = '';
+  let lastNotifiedAiAdviceTs = 0;
 
   async function syncStateToServer(includeRustPlus = false) {
     saveLocalFallback();
     if (!isServerConnected) return;
     try {
+      const {
+        aiCoachConfig: _ac,
+        aiLatestAdvice: _al,
+        aiAdviceHistory: _ah,
+        rustPlusTelemetry: _rt,
+        rustPlusShopConfig: _rc,
+        ...coreRest
+      } = appState;
       const payloadObj = includeRustPlus
-        ? { ...appState, _syncRustPlus: true }
-        : (() => {
-            const { rustPlusTelemetry: _rt, rustPlusShopConfig: _rc, ...rest } = appState;
-            return rest;
-          })();
+        ? { ...coreRest, rustPlusTelemetry: _rt, rustPlusShopConfig: _rc, _syncRustPlus: true }
+        : coreRest;
       const payloadJson = JSON.stringify(payloadObj);
       lastSyncedStateJson = payloadJson;
       const res = await fetch('/api/state', {
@@ -322,12 +362,45 @@
               },
               rustPlusTelemetry: { ...DEFAULT_RUSTPLUS_TELEMETRY, ...(appState.rustPlusTelemetry || {}), ...(msg.state.rustPlusTelemetry || {}) },
               squadPins: Array.isArray(msg.state.squadPins) ? msg.state.squadPins : (appState.squadPins || []),
-              conveyorFilters: Array.isArray(msg.state.conveyorFilters) ? msg.state.conveyorFilters : (appState.conveyorFilters || [])
+              conveyorFilters: Array.isArray(msg.state.conveyorFilters) ? msg.state.conveyorFilters : (appState.conveyorFilters || []),
+              wipeProgression: {
+                ...DEFAULT_WIPE_PROGRESSION,
+                ...(appState.wipeProgression || {}),
+                ...(msg.state.wipeProgression && typeof msg.state.wipeProgression === 'object' ? msg.state.wipeProgression : {}),
+                completedStepIds: Array.isArray(msg.state.wipeProgression?.completedStepIds)
+                  ? msg.state.wipeProgression.completedStepIds
+                  : (appState.wipeProgression?.completedStepIds || [])
+              },
+              marketSubscriptions: Array.isArray(msg.state.marketSubscriptions) ? msg.state.marketSubscriptions : (appState.marketSubscriptions || []),
+              marketAlerts: Array.isArray(msg.state.marketAlerts) ? msg.state.marketAlerts : (appState.marketAlerts || []),
+              aiCoachConfig: { ...DEFAULT_AI_COACH_CONFIG, ...(appState.aiCoachConfig || {}), ...(msg.state.aiCoachConfig || {}) },
+              aiLatestAdvice: msg.state.aiLatestAdvice !== undefined ? msg.state.aiLatestAdvice : appState.aiLatestAdvice,
+              aiAdviceHistory: Array.isArray(msg.state.aiAdviceHistory) ? msg.state.aiAdviceHistory : (appState.aiAdviceHistory || [])
             };
             saveLocalFallback();
+            const topAlert = appState.marketAlerts?.[0];
+            const latestAdv = appState.aiLatestAdvice;
             if (firstHydrate) {
               seedTimerAlertSets(appState.activeTimers, { seedSub60: true, seedDone: true });
+              if (topAlert?.id) lastNotifiedMarketAlertId = topAlert.id;
+              if (latestAdv?.analyzedAt) lastNotifiedAiAdviceTs = latestAdv.analyzedAt;
               firstHydrate = false;
+            } else {
+              if (topAlert?.id && topAlert.id !== lastNotifiedMarketAlertId) {
+                lastNotifiedMarketAlertId = topAlert.id;
+                playAlertSound('complete');
+                showTacticalToast(`💰 Deal: ${topAlert.quantity}x ${topAlert.itemName} for ${topAlert.costPerItem} ${topAlert.currencyName} [${topAlert.grid}]`, 'ok', 4200);
+              }
+              if (latestAdv?.analyzedAt && latestAdv.analyzedAt > lastNotifiedAiAdviceTs) {
+                lastNotifiedAiAdviceTs = latestAdv.analyzedAt;
+                if (latestAdv.threatLevel === 'danger') {
+                  playAlertSound('warning');
+                  showTacticalToast(`🚨 AI Coach: ${latestAdv.headline}`, 'err', 4200);
+                }
+                if (appState.aiCoachConfig?.voiceAlerts && latestAdv.callout) {
+                  speakAiCallout(latestAdv.callout);
+                }
+              }
             }
             if (!isEcho) {
               renderAll();
@@ -476,13 +549,77 @@
         modal.classList.remove('open');
         return;
       }
-      if (e.altKey && !e.ctrlKey && !e.metaKey && /^[1-6]$/.test(e.key)) {
+      if (e.altKey && !e.ctrlKey && !e.metaKey && /^[1-7]$/.test(e.key)) {
         const targetTab = tabs[Number(e.key) - 1]?.getAttribute('data-tab');
         if (targetTab) {
           e.preventDefault();
           switchAppTab(targetTab);
         }
       }
+    });
+
+    document.getElementById('openOverlayHudBtn')?.addEventListener('click', openWebHudOverlay);
+
+    document.getElementById('saveAiConfigBtn')?.addEventListener('click', async () => {
+      const keyInput = document.getElementById('settingGeminiApiKey');
+      const modelSel = document.getElementById('settingGeminiModel');
+      const statusEl = document.getElementById('settingGeminiStatus');
+      const payload = {
+        model: modelSel?.value || 'gemini-3.8-flash',
+        ...(keyInput && keyInput.value.trim() ? { geminiApiKey: keyInput.value.trim() } : {})
+      };
+      try {
+        const res = await fetch('/api/ai/config', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', ...(getSquadPin() ? { 'X-Squad-Pin': getSquadPin() } : {}) },
+          body: JSON.stringify(payload)
+        });
+        const data = await res.json().catch(() => ({}));
+        if (res.ok && data.aiCoachConfig) {
+          appState.aiCoachConfig = { ...DEFAULT_AI_COACH_CONFIG, ...data.aiCoachConfig };
+          if (keyInput) keyInput.value = '';
+          if (statusEl) {
+            statusEl.style.color = '#86efac';
+            statusEl.textContent = data.aiCoachConfig.hasApiKey
+              ? `✅ Key saved (${data.aiCoachConfig.keySource} ${data.aiCoachConfig.keyHint})`
+              : 'Model updated (no server key)';
+          }
+          renderAiWatcherPanel();
+          showTacticalToast('🤖 Gemini AI Coach config saved!', 'ok');
+        } else {
+          if (statusEl) {
+            statusEl.style.color = '#fca5a5';
+            statusEl.textContent = `⚠️ ${data.error || 'Could not save AI config'}`;
+          }
+        }
+      } catch (err) {
+        if (statusEl) {
+          statusEl.style.color = '#fca5a5';
+          statusEl.textContent = `⚠️ ${err.message}`;
+        }
+      }
+    });
+
+    document.getElementById('clearAiKeyBtn')?.addEventListener('click', async () => {
+      const statusEl = document.getElementById('settingGeminiStatus');
+      try {
+        const res = await fetch('/api/ai/config', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', ...(getSquadPin() ? { 'X-Squad-Pin': getSquadPin() } : {}) },
+          body: JSON.stringify({ clearKey: true })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (res.ok && data.aiCoachConfig) {
+          appState.aiCoachConfig = { ...DEFAULT_AI_COACH_CONFIG, ...data.aiCoachConfig };
+          if (statusEl) {
+            statusEl.style.color = '#fde68a';
+            statusEl.textContent = data.aiCoachConfig.hasApiKey
+              ? `Using env key (${data.aiCoachConfig.keyHint})`
+              : 'Cleared — no key saved';
+          }
+          renderAiWatcherPanel();
+        }
+      } catch (_) {}
     });
 
     document.getElementById('testDiscordWebhookBtn')?.addEventListener('click', async () => {
@@ -579,6 +716,21 @@
     if (on60El) on60El.checked = Boolean(cfg.notifyOn60s);
     const statusEl = document.getElementById('discordTestStatusMsg');
     if (statusEl) statusEl.textContent = '';
+    const aiCfg = { ...DEFAULT_AI_COACH_CONFIG, ...(appState.aiCoachConfig || {}) };
+    const aiModelEl = document.getElementById('settingGeminiModel');
+    if (aiModelEl) aiModelEl.value = aiCfg.model || 'gemini-3.8-flash';
+    const aiKeyEl = document.getElementById('settingGeminiApiKey');
+    if (aiKeyEl) aiKeyEl.value = '';
+    const aiStatEl = document.getElementById('settingGeminiStatus');
+    if (aiStatEl) {
+      if (aiCfg.hasApiKey) {
+        aiStatEl.style.color = '#86efac';
+        aiStatEl.textContent = `✅ Active (${aiCfg.keySource} ${aiCfg.keyHint})`;
+      } else {
+        aiStatEl.style.color = 'var(--text-secondary)';
+        aiStatEl.textContent = 'Not set on server (or use Launch-Rust-Overlay.bat)';
+      }
+    }
     modal.classList.add('open');
   }
 
@@ -616,7 +768,11 @@
         { label: '📦 Industrial Conveyor Filters & Shift+Paste JSON', tag: 'SUBTAB', action: () => { switchAppTab('tab-recycler'); document.querySelector('.rc-subtab-btn[data-rc-sub="conveyor"]')?.click(); } },
         { label: '🧱 Base Cost & TC Upkeep Calculator', tag: 'SUBTAB', action: () => { switchAppTab('tab-recycler'); document.querySelector('.rc-subtab-btn[data-rc-sub="upkeep"]')?.click(); } },
         { label: '🌱 Genetics Solver, Compost & Berry Teas', tag: 'TAB', action: () => { switchAppTab('tab-genetics'); } },
-        { label: '⏱️ Squad Timers & Event Countdown Alarms', tag: 'TAB', action: () => { switchAppTab('tab-timers'); } }
+        { label: '⏱️ Squad Timers & Event Countdown Alarms', tag: 'TAB', action: () => { switchAppTab('tab-timers'); } },
+        { label: '🤖 Live AI In-Game Watcher & Wipe Progression', tag: 'TAB', action: () => { switchAppTab('tab-ai'); } },
+        { label: '👁️ BattleMetrics Rival & Neighbor Watchlist', tag: 'RUST++', action: () => { switchAppTab('tab-ai'); document.getElementById('bmAddRivalInput')?.focus(); } },
+        { label: '💰 Live Market Subscriptions & Deal Alerts', tag: 'RUST++', action: () => { switchAppTab('tab-basefinder'); document.querySelector('.bf-subtab-btn[data-bf-sub="shops"]')?.click(); const bx = document.getElementById('rpMarketSubsBox'); if (bx) bx.open = true; } },
+        { label: '🖥️ Launch Always-On-Top Web HUD Overlay', tag: 'HUD', action: () => { openWebHudOverlay(); } }
       ];
       (DATA.monuments || []).forEach((m) => {
         entries.push({
@@ -13920,8 +14076,8 @@
                       <div style="font-size:12px; font-weight:700; color:#f8fafc;">${icon} ${escapeHtml(d.name)}</div>
                       <div style="font-size:10px; font-family:var(--font-mono); color:var(--text-muted);">ID: ${escapeHtml(d.entityId)} • ${statusTxt}</div>
                     </div>
-                    <div style="display:flex; gap:4px;">
-                      ${!isAlarm && !isStorage ? `<button type="button" class="btn btn-sm rp-switch-toggle-btn" data-eid="${escapeHtml(d.entityId)}" data-next="${d.active ? '0' : '1'}" style="border-color:${d.active ? '#ef4444' : '#4ade80'}; color:${d.active ? '#fca5a5' : '#bbf7d0'};">${d.active ? 'Turn OFF' : 'Turn ON'}</button>` : ''}
+                    <div style="display:flex; gap:4px; flex-wrap:wrap; justify-content:flex-end;">
+                      ${!isAlarm && !isStorage ? `<button type="button" class="btn btn-sm rp-switch-toggle-btn" data-eid="${escapeHtml(d.entityId)}" data-next="${d.active ? '0' : '1'}" style="border-color:${d.active ? '#ef4444' : '#4ade80'}; color:${d.active ? '#fca5a5' : '#bbf7d0'};">${d.active ? 'Turn OFF' : 'Turn ON'}</button><button type="button" class="btn btn-sm rp-switch-timed-btn" data-eid="${escapeHtml(d.entityId)}" data-next="${d.active ? '0' : '1'}" data-dur="300" title="Toggle for 5 minutes then auto-revert" style="padding:2px 6px; font-size:10px; border-color:rgba(245,158,11,0.55); color:#fde68a;">⏱️ 5m</button>` : ''}
                       <button type="button" class="btn btn-sm rp-dev-refresh-btn" data-eid="${escapeHtml(d.entityId)}" title="Poll live device state" style="padding:2px 6px;">🔄</button>
                       <button type="button" class="btn btn-sm rp-switch-del-btn" data-eid="${escapeHtml(d.entityId)}" style="padding:2px 6px;">✕</button>
                     </div>
@@ -13933,20 +14089,22 @@
             .join('')
         : `<span style="font-size:11px; color:var(--text-muted);">Pair a Smart Switch/Alarm/Storage Monitor in Rust (ESC → Rust+ → Pair) or add an Entity ID below.</span>`;
 
-      devList.querySelectorAll('.rp-switch-toggle-btn').forEach((btn) => {
+      devList.querySelectorAll('.rp-switch-toggle-btn, .rp-switch-timed-btn').forEach((btn) => {
         btn.addEventListener('click', async () => {
           const eid = btn.getAttribute('data-eid');
           const next = btn.getAttribute('data-next') === '1';
+          const durationSec = parseInt(btn.getAttribute('data-dur') || '0', 10) || 0;
           btn.disabled = true;
           try {
             const resp = await fetch('/api/shops/rustplus/smart-switch', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json', ...(getSquadPin() ? { 'X-Squad-Pin': getSquadPin() } : {}) },
-              body: JSON.stringify({ entityId: eid, active: next })
+              body: JSON.stringify({ entityId: eid, active: next, ...(durationSec > 0 ? { durationSec } : {}) })
             });
             const data = await resp.json();
             if (resp.ok && Array.isArray(data.smartDevices)) {
               appState.rustPlusTelemetry = { ...DEFAULT_RUSTPLUS_TELEMETRY, ...(appState.rustPlusTelemetry || {}), smartDevices: data.smartDevices };
+              if (durationSec > 0) showTacticalToast(`⏱️ Switch toggled ${next ? 'ON' : 'OFF'} for 5m (auto-revert)`, 'ok');
               renderRustPlusHeaderAndWidgets();
             } else if (data.error) {
               alert(data.error);
@@ -14040,12 +14198,14 @@
                 const eid = String(sw.entityId);
                 const isDusk = (smartAuto.duskAutoSwitchIds || []).includes(eid);
                 const isFail = (smartAuto.alarmDefenseSwitchIds || []).includes(eid);
+                const isOffline = (smartAuto.offlineAutoSwitchIds || []).includes(eid);
                 return `
                   <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; flex-wrap:wrap; font-size:11px;">
                     <span style="color:#e2e8f0;">⚡ ${escapeHtml(sw.name)}</span>
-                    <div style="display:flex; gap:4px;">
+                    <div style="display:flex; gap:4px; flex-wrap:wrap;">
                       <button type="button" class="filter-pill rp-auto-dusk-btn ${isDusk ? 'active' : ''}" data-eid="${escapeHtml(eid)}" style="padding:1px 6px; font-size:10px; ${isDusk ? 'border-color:#a855f7; color:#e9d5ff;' : ''}">🌙 Dusk Auto ${isDusk ? 'ON' : 'OFF'}</button>
                       <button type="button" class="filter-pill rp-auto-fail-btn ${isFail ? 'active' : ''}" data-eid="${escapeHtml(eid)}" style="padding:1px 6px; font-size:10px; ${isFail ? 'border-color:#ef4444; color:#fca5a5;' : ''}">🚨 Alarm Failsafe ${isFail ? 'ON' : 'OFF'}</button>
+                      <button type="button" class="filter-pill rp-auto-offline-btn ${isOffline ? 'active' : ''}" data-eid="${escapeHtml(eid)}" title="Auto-turn ON when all teammates go offline; OFF when first returns" style="padding:1px 6px; font-size:10px; ${isOffline ? 'border-color:#38bdf8; color:#bae6fd;' : ''}">🛡️ Offline Auto ${isOffline ? 'ON' : 'OFF'}</button>
                     </div>
                   </div>`;
               })
@@ -14085,6 +14245,15 @@
             if (cur.has(eid)) cur.delete(eid);
             else cur.add(eid);
             saveAutoConfigToServer({ ...smartAuto, alarmDefenseSwitchIds: Array.from(cur) });
+          });
+        });
+        autoBox.querySelectorAll('.rp-auto-offline-btn').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            const eid = btn.getAttribute('data-eid');
+            const cur = new Set(smartAuto.offlineAutoSwitchIds || []);
+            if (cur.has(eid)) cur.delete(eid);
+            else cur.add(eid);
+            saveAutoConfigToServer({ ...smartAuto, offlineAutoSwitchIds: Array.from(cur) });
           });
         });
         autoBox.querySelector('#rpGrpCreateBtn')?.addEventListener('click', () => {
@@ -14787,6 +14956,832 @@
   }
 
   // =========================================================================
+  // MODULE 9: WEB HUD OVERLAY, LIVE AI WATCHER, WIPE ROADMAP, MARKET ALERTS & RIVAL WATCHLIST
+  // =========================================================================
+  const WIPE_PROGRESSION_PHASES = [
+    {
+      phase: 'Phase 1 • Spawn & Starter (0–45m)',
+      steps: [
+        { id: 'p1_bag_bow', label: 'Sleeping Bag + Hunting Bow + Bandages' },
+        { id: 'p1_starter_2x1', label: 'Build Stone 2x1 Airlock + TC + Sheet Doors' },
+        { id: 'p1_furnace', label: 'Craft Small Furnace + Smelt Metal Doors' },
+        { id: 'p1_wb1', label: 'Place Workbench Lv.1 + Crossbow / Nailgun' }
+      ]
+    },
+    {
+      phase: 'Phase 2 • T1 Monuments & Keycards (1–3h)',
+      steps: [
+        { id: 'p2_green_card', label: 'Grab Green Keycard + Fuses (Oxum/Super/Gas)' },
+        { id: 'p2_blue_card', label: 'Run Sewer/Harbor/Sat Dish for Blue Keycard' },
+        { id: 'p2_recycle_run', label: 'Scrap Recycle Run (500+ Scrap + HQM)' },
+        { id: 'p2_wb2', label: 'Upgrade to Workbench Lv.2 + Med Syringe BP' }
+      ]
+    },
+    {
+      phase: 'Phase 3 • T2 Guns & Honeycomb (Day 1)',
+      steps: [
+        { id: 'p3_t2_guns', label: 'Craft / Research SAR, Thompson or Custom + Roadsign' },
+        { id: 'p3_honeycomb', label: 'Honeycomb Core + Roof Bunkers + Garage Doors' },
+        { id: 'p3_red_card', label: 'Run Water/Train/Power/Airfield for Red Keycard' },
+        { id: 'p3_electric', label: 'Wire Solar/Wind Power + Smart Alarm + Auto-Turret' }
+      ]
+    },
+    {
+      phase: 'Phase 4 • T3 Oil / Cargo / Launch (Day 2)',
+      steps: [
+        { id: 'p4_oil_rig', label: 'Clear Small/Large Oil Rig or Cargo Ship' },
+        { id: 'p4_wb3', label: 'Place Workbench Lv.3 + Metal Facemask / AK / Bolty' },
+        { id: 'p4_ore_tea', label: 'Brew Pure Ore Tea (+50% Sulfur) + Farm Sulfur Nodes' },
+        { id: 'p4_compound', label: 'Place External TCs + High External Walls + Large Furnace' }
+      ]
+    },
+    {
+      phase: 'Phase 5 • Raid Dominance (Endgame)',
+      steps: [
+        { id: 'p5_raid_boom', label: 'Craft Raid Boom (Rockets / C4 / Explo Ammo)' },
+        { id: 'p5_bradley_heli', label: 'Take Bradley APC or Patrol Helicopter' },
+        { id: 'p5_rival_raid', label: 'Execute Main Neighbor / Rival Base Raid' },
+        { id: 'p5_hqm_core', label: 'Armored HQM Core + Full Offline Turret Defense' }
+      ]
+    }
+  ];
+
+  let aiWatchStream = null;
+  let aiWatchVideo = null;
+  let aiWatchTimer = null;
+  let aiWatchBusy = false;
+  let bmLiveOnlinePlayers = [];
+  let bmLastRefreshTs = 0;
+
+  async function openWebHudOverlay() {
+    try {
+      if (window.documentPictureInPicture && typeof window.documentPictureInPicture.requestWindow === 'function') {
+        const pipWin = await window.documentPictureInPicture.requestWindow({ width: 392, height: 575 });
+        pipWin.document.documentElement.style.cssText = 'margin:0;padding:0;width:100%;height:100%;background:#0b0e14;overflow:hidden;';
+        pipWin.document.body.style.cssText = 'margin:0;padding:0;width:100%;height:100%;background:#0b0e14;overflow:hidden;';
+        const frame = pipWin.document.createElement('iframe');
+        frame.src = '/overlay.html';
+        frame.style.cssText = 'border:0;width:100%;height:100%;display:block;background:#0b0e14;';
+        pipWin.document.body.appendChild(frame);
+        showTacticalToast('🖥️ Always-On-Top Picture-in-Picture HUD launched!', 'ok');
+        return;
+      }
+    } catch (_) {}
+
+    const popup = window.open(
+      '/overlay.html',
+      'rustTacticalOverlayHud',
+      'width=400,height=600,menubar=no,toolbar=no,location=no,status=no,resizable=yes'
+    );
+    if (!popup) {
+      showTacticalToast('⚠️ Popup blocked — allow popups or open /overlay.html directly.', 'warn', 3600);
+    } else {
+      showTacticalToast('🖥️ HUD Overlay popup launched! For click-through over fullscreen Rust, run Launch-Rust-Overlay.bat.', 'ok', 3600);
+    }
+  }
+
+  function speakAiCallout(text) {
+    try {
+      if (!('speechSynthesis' in window) || !text) return;
+      window.speechSynthesis.cancel();
+      const utt = new SpeechSynthesisUtterance(String(text).slice(0, 180));
+      utt.rate = 1.08;
+      utt.volume = 0.85;
+      window.speechSynthesis.speak(utt);
+    } catch (_) {}
+  }
+
+  function setAiWatchStatus(text, color = 'var(--text-secondary)') {
+    const el = document.getElementById('aiWatchStatusText');
+    if (!el) return;
+    el.style.color = color;
+    el.textContent = text;
+  }
+
+  function stopLiveWindowWatch(reason = 'Live Window Watch stopped.') {
+    if (aiWatchTimer) {
+      clearInterval(aiWatchTimer);
+      aiWatchTimer = null;
+    }
+    if (aiWatchStream) {
+      try { aiWatchStream.getTracks().forEach((t) => t.stop()); } catch (_) {}
+      aiWatchStream = null;
+    }
+    if (aiWatchVideo) {
+      try { aiWatchVideo.srcObject = null; } catch (_) {}
+      aiWatchVideo = null;
+    }
+    const startBtn = document.getElementById('aiStartWatchBtn');
+    if (startBtn) {
+      startBtn.textContent = '👁️ Start Live Window Watch';
+      startBtn.classList.add('btn-primary');
+    }
+    setAiWatchStatus(reason);
+  }
+
+  async function sendScreenshotToAiWatch(base64DataUrl, source = 'manual', force = false) {
+    if (aiWatchBusy) return;
+    aiWatchBusy = true;
+    const model = document.getElementById('aiModelSelect')?.value || appState.aiCoachConfig?.model || 'gemini-3.8-flash';
+    setAiWatchStatus(`⏳ Analyzing Rust frame with ${model}...`, '#93c5fd');
+    try {
+      const res = await fetch('/api/ai/watch', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(getSquadPin() ? { 'X-Squad-Pin': getSquadPin() } : {})
+        },
+        body: JSON.stringify({
+          imageBase64: base64DataUrl,
+          source,
+          force,
+          model
+        })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setAiWatchStatus(`⚠️ ${data.error || `AI Watch HTTP ${res.status}`}`, '#fca5a5');
+        return;
+      }
+      if (data.skipped) {
+        setAiWatchStatus(`🟢 Live Watch active — frame unchanged (saved Gemini tokens).`, '#86efac');
+        return;
+      }
+      if (data.advice) {
+        appState.aiLatestAdvice = data.advice;
+        const hist = Array.isArray(appState.aiAdviceHistory) ? [data.advice, ...appState.aiAdviceHistory] : [data.advice];
+        appState.aiAdviceHistory = hist.slice(0, 12);
+        lastNotifiedAiAdviceTs = data.advice.analyzedAt || Date.now();
+        saveLocalFallback();
+        renderAiWatcherPanel();
+        setAiWatchStatus(`✅ Analyzed (${data.advice.screenType}) in ${data.advice.durationMs || 0}ms via ${data.advice.model}.`, '#86efac');
+        if (appState.aiCoachConfig?.voiceAlerts && data.advice.callout) {
+          speakAiCallout(data.advice.callout);
+        }
+      }
+    } catch (err) {
+      setAiWatchStatus(`⚠️ AI Watch network error: ${err.message}`, '#fca5a5');
+    } finally {
+      aiWatchBusy = false;
+    }
+  }
+
+  async function captureLiveWatchFrame(source = 'live-watch', force = false) {
+    if (!aiWatchVideo || aiWatchVideo.readyState < 2) return;
+    const vw = aiWatchVideo.videoWidth || 1280;
+    const vh = aiWatchVideo.videoHeight || 720;
+    const scale = Math.min(1, 1280 / vw, 720 / vh);
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(320, Math.round(vw * scale));
+    canvas.height = Math.max(180, Math.round(vh * scale));
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    ctx.drawImage(aiWatchVideo, 0, 0, canvas.width, canvas.height);
+    const dataUrl = canvas.toDataURL('image/jpeg', 0.74);
+    await sendScreenshotToAiWatch(dataUrl, source, force);
+  }
+
+  async function startLiveWindowWatch() {
+    if (aiWatchStream) {
+      stopLiveWindowWatch('Stopped Live Window Watch.');
+      return;
+    }
+    if (!navigator.mediaDevices || typeof navigator.mediaDevices.getDisplayMedia !== 'function') {
+      setAiWatchStatus(
+        '⚠️ Browser screen capture requires HTTPS or localhost. Use Ctrl+V / Upload Shot here, OR run Launch-Rust-Overlay.bat on Windows to capture Rust directly with your POE2 Companion Gemini key!',
+        '#fde68a'
+      );
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getDisplayMedia({
+        video: { frameRate: { ideal: 2, max: 5 }, cursor: 'always' },
+        audio: false
+      });
+      aiWatchStream = stream;
+      aiWatchVideo = document.createElement('video');
+      aiWatchVideo.muted = true;
+      aiWatchVideo.playsInline = true;
+      aiWatchVideo.srcObject = stream;
+      await aiWatchVideo.play();
+
+      const track = stream.getVideoTracks()[0];
+      if (track) {
+        track.addEventListener('ended', () => stopLiveWindowWatch('Window capture ended by user.'));
+      }
+      const startBtn = document.getElementById('aiStartWatchBtn');
+      if (startBtn) {
+        startBtn.textContent = '⏹️ Stop Live Watch';
+        startBtn.classList.remove('btn-primary');
+      }
+      const intervalSec = Math.max(5, parseInt(document.getElementById('aiIntervalSelect')?.value || '12', 10) || 12);
+      setAiWatchStatus(`🟢 Live Window Watch active — scanning Rust every ${intervalSec}s (identical frames skipped).`, '#86efac');
+      await captureLiveWatchFrame('live-watch', true);
+      aiWatchTimer = setInterval(() => {
+        if (!aiWatchBusy) captureLiveWatchFrame('live-watch', false);
+      }, intervalSec * 1000);
+    } catch (err) {
+      setAiWatchStatus(`⚠️ Could not start capture: ${err.message}`, '#fca5a5');
+    }
+  }
+
+  async function askAiCoachQuestion(questionText) {
+    const q = String(questionText || '').trim();
+    if (!q) return;
+    const askBtn = document.getElementById('aiAskBtn');
+    const model = document.getElementById('aiModelSelect')?.value || appState.aiCoachConfig?.model || 'gemini-3.8-flash';
+    if (askBtn) askBtn.disabled = true;
+    setAiWatchStatus(`⏳ Asking ${model} with live Rust+ & wipe context...`, '#93c5fd');
+    try {
+      const res = await fetch('/api/ai/ask', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(getSquadPin() ? { 'X-Squad-Pin': getSquadPin() } : {})
+        },
+        body: JSON.stringify({ question: q, model })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setAiWatchStatus(`⚠️ ${data.error || `AI Ask HTTP ${res.status}`}`, '#fca5a5');
+        return;
+      }
+      if (data.advice) {
+        appState.aiLatestAdvice = data.advice;
+        const hist = Array.isArray(appState.aiAdviceHistory) ? [data.advice, ...appState.aiAdviceHistory] : [data.advice];
+        appState.aiAdviceHistory = hist.slice(0, 12);
+        lastNotifiedAiAdviceTs = data.advice.analyzedAt || Date.now();
+        saveLocalFallback();
+        renderAiWatcherPanel();
+        setAiWatchStatus(`✅ AI Coach answered in ${data.advice.durationMs || 0}ms.`, '#86efac');
+        if (appState.aiCoachConfig?.voiceAlerts && data.advice.callout) {
+          speakAiCallout(data.advice.callout);
+        }
+      }
+    } catch (err) {
+      setAiWatchStatus(`⚠️ AI Ask error: ${err.message}`, '#fca5a5');
+    } finally {
+      if (askBtn) askBtn.disabled = false;
+    }
+  }
+
+  function renderAiWatcherPanel() {
+    const cfg = { ...DEFAULT_AI_COACH_CONFIG, ...(appState.aiCoachConfig || {}) };
+    const keyBadge = document.getElementById('aiKeyStatusBadge');
+    if (keyBadge) {
+      if (cfg.hasApiKey) {
+        keyBadge.textContent = `🔑 GEMINI READY (${cfg.keyHint || cfg.keySource})`;
+        keyBadge.style.color = '#86efac';
+        keyBadge.style.borderColor = 'rgba(34,197,94,0.5)';
+      } else {
+        keyBadge.textContent = '🔑 KEY: LOCAL OVERLAY / SETTINGS';
+        keyBadge.style.color = '#fde68a';
+        keyBadge.style.borderColor = 'rgba(245,158,11,0.5)';
+      }
+    }
+    const modelSel = document.getElementById('aiModelSelect');
+    if (modelSel && document.activeElement !== modelSel && cfg.model) modelSel.value = cfg.model;
+    const intSel = document.getElementById('aiIntervalSelect');
+    if (intSel && document.activeElement !== intSel && cfg.intervalSec) intSel.value = String(cfg.intervalSec);
+    const voiceCb = document.getElementById('aiVoiceToggleCb');
+    if (voiceCb) voiceCb.checked = Boolean(cfg.voiceAlerts);
+
+    const adv = appState.aiLatestAdvice || null;
+    const cardEl = document.getElementById('aiAdviceCard');
+    const threatEl = document.getElementById('aiAdviceThreatBadge');
+    const metaEl = document.getElementById('aiAdviceMeta');
+    const headEl = document.getElementById('aiAdviceHeadline');
+    const actEl = document.getElementById('aiAdviceAction');
+    const bulEl = document.getElementById('aiAdviceBullets');
+    const nextEl = document.getElementById('aiAdviceNextStep');
+    const callRow = document.getElementById('aiAdviceCalloutRow');
+    const callTxt = document.getElementById('aiAdviceCalloutText');
+
+    if (cardEl && threatEl && headEl && actEl && bulEl) {
+      if (adv) {
+        const threat = ['safe', 'caution', 'danger', 'opportunity'].includes(adv.threatLevel) ? adv.threatLevel : 'safe';
+        cardEl.className = `ai-advice-card threat-${threat}`;
+        threatEl.className = `ai-threat-badge ${threat}`;
+        threatEl.textContent = `${threat.toUpperCase()} • ${String(adv.screenType || 'live').toUpperCase()}`;
+        const timeStr = adv.analyzedAt ? new Date(adv.analyzedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : '';
+        if (metaEl) metaEl.textContent = `${adv.model || 'gemini-3.8-flash'} • ${adv.source || 'live'}${adv.durationMs ? ` • ${adv.durationMs}ms` : ''}${timeStr ? ` • ${timeStr}` : ''}`;
+        headEl.textContent = adv.headline || 'Tactical Update';
+        actEl.textContent = adv.action || '';
+        const bullets = Array.isArray(adv.bullets) ? adv.bullets : [];
+        bulEl.innerHTML = bullets.map((b) => `<li>${escapeHtml(b)}</li>`).join('');
+        if (nextEl) {
+          if (adv.nextProgressionStep) {
+            nextEl.style.display = '';
+            nextEl.textContent = `🎯 Next Progression Objective: ${adv.nextProgressionStep}`;
+          } else {
+            nextEl.style.display = 'none';
+          }
+        }
+        if (callRow && callTxt) {
+          if (adv.callout) {
+            callRow.style.display = '';
+            callTxt.textContent = `📢 Callout: "${adv.callout}"`;
+          } else {
+            callRow.style.display = 'none';
+          }
+        }
+      } else {
+        cardEl.className = 'ai-advice-card';
+        threatEl.className = 'ai-threat-badge safe';
+        threatEl.textContent = 'STANDBY';
+        if (metaEl) metaEl.textContent = 'No scan yet';
+        headEl.textContent = 'Ready to coach your wipe';
+        actEl.textContent = 'Ask a tactical question below, paste a screenshot (Ctrl+V), start Live Watch, or run Launch-Rust-Overlay.bat.';
+        bulEl.innerHTML = '';
+        if (nextEl) nextEl.style.display = 'none';
+        if (callRow) callRow.style.display = 'none';
+      }
+    }
+
+    const hist = Array.isArray(appState.aiAdviceHistory) ? appState.aiAdviceHistory : [];
+    const histCountEl = document.getElementById('aiHistoryCount');
+    if (histCountEl) histCountEl.textContent = String(hist.length);
+    const histListEl = document.getElementById('aiHistoryList');
+    if (histListEl) {
+      histListEl.innerHTML = hist.length
+        ? hist
+            .slice(0, 10)
+            .map((h) => {
+              const t = h.analyzedAt ? new Date(h.analyzedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '';
+              return `<div class="ai-history-item">
+                <div style="display:flex; justify-content:space-between; gap:6px; font-size:11px;">
+                  <strong style="color:#f8fafc;">${escapeHtml(h.headline || 'Update')}</strong>
+                  <span style="font-family:var(--font-mono); color:var(--text-muted);">${escapeHtml(h.source || '')} ${escapeHtml(t)}</span>
+                </div>
+                <div style="font-size:11.5px; color:var(--text-secondary);">${escapeHtml(h.action || '')}</div>
+              </div>`;
+            })
+            .join('')
+        : '<div style="font-size:11.5px; color:var(--text-muted);">No AI scans or questions recorded yet.</div>';
+    }
+  }
+
+  function renderWipeProgression() {
+    const prog = { ...DEFAULT_WIPE_PROGRESSION, ...(appState.wipeProgression || {}) };
+    const doneSet = new Set(Array.isArray(prog.completedStepIds) ? prog.completedStepIds : []);
+    const goalSel = document.getElementById('wipeGoalSelect');
+    if (goalSel && document.activeElement !== goalSel) goalSel.value = prog.wipeGoal || 'solo_duo_snowball';
+
+    const allSteps = WIPE_PROGRESSION_PHASES.flatMap((p) => p.steps.map((s) => ({ ...s, phase: p.phase })));
+    const doneCount = allSteps.filter((s) => doneSet.has(s.id)).length;
+    const pct = Math.round((doneCount / allSteps.length) * 100);
+    const nextStep = allSteps.find((s) => !doneSet.has(s.id)) || null;
+
+    const summaryEl = document.getElementById('wipeProgressSummary');
+    if (summaryEl) {
+      summaryEl.innerHTML = `
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; font-size:12px;">
+          <strong>Progress: ${doneCount} / ${allSteps.length} milestones (${pct}%)</strong>
+          <span style="font-family:var(--font-mono); font-size:11px; color:#86efac;">${nextStep ? `Next: ${escapeHtml(nextStep.label)}` : '🏆 Wipe Completed!'}</span>
+        </div>
+        <div class="wipe-progress-track"><div class="wipe-progress-fill" style="width:${pct}%;"></div></div>
+      `;
+    }
+
+    const listEl = document.getElementById('wipeProgressionList');
+    if (!listEl) return;
+    listEl.innerHTML = WIPE_PROGRESSION_PHASES.map((group) => {
+      const gDone = group.steps.filter((s) => doneSet.has(s.id)).length;
+      return `
+        <div class="wipe-phase-card">
+          <div class="wipe-phase-header">
+            <span>${escapeHtml(group.phase)}</span>
+            <span style="color:${gDone === group.steps.length ? '#4ade80' : '#94a3b8'};">${gDone}/${group.steps.length}</span>
+          </div>
+          ${group.steps
+            .map((step) => {
+              const isDone = doneSet.has(step.id);
+              return `<label class="wipe-step-row ${isDone ? 'done' : ''}">
+                <input type="checkbox" class="wipe-step-cb" data-step-id="${escapeHtml(step.id)}" ${isDone ? 'checked' : ''} />
+                <span>${escapeHtml(step.label)}</span>
+              </label>`;
+            })
+            .join('')}
+        </div>
+      `;
+    }).join('');
+  }
+
+  function renderMarketSubscriptions() {
+    const subs = Array.isArray(appState.marketSubscriptions) ? appState.marketSubscriptions : [];
+    const alerts = Array.isArray(appState.marketAlerts) ? appState.marketAlerts : [];
+    const badgeEl = document.getElementById('rpMarketSubsCountBadge');
+    if (badgeEl) {
+      const enabledCount = subs.filter((s) => s.enabled !== false).length;
+      badgeEl.textContent = `${enabledCount} active • ${alerts.length} alerts`;
+    }
+
+    const subsList = document.getElementById('rpMarketSubsList');
+    if (subsList) {
+      subsList.innerHTML = subs.length
+        ? subs
+            .map((s) => {
+              const priceTxt = Number(s.maxPrice || 0) > 0 ? `≤ ${escapeHtml(s.maxPrice)}` : 'any cost';
+              const currTxt = s.currencyQuery ? ` ${escapeHtml(s.currencyQuery)}` : '';
+              return `<div class="rp-market-sub-row">
+                <label style="display:flex; align-items:center; gap:6px; cursor:pointer; flex:1;">
+                  <input type="checkbox" class="rp-sub-toggle-cb" data-sub-id="${escapeHtml(s.id)}" ${s.enabled !== false ? 'checked' : ''} />
+                  <span><strong>${escapeHtml(s.itemQuery)}</strong> <span style="color:var(--text-secondary);">(${priceTxt}${currTxt})</span>${s.notifyTeamChat ? ' 💬' : ''}</span>
+                </label>
+                <button type="button" class="btn btn-sm rp-sub-del-btn" data-sub-id="${escapeHtml(s.id)}" style="padding:1px 6px; font-size:10px;">✕</button>
+              </div>`;
+            })
+            .join('')
+        : '<div style="font-size:11px; color:var(--text-muted);">Add an item alert above (e.g. "Sulfur" ≤ 100 Scrap or "Pure Ore Tea") — triggers audio, HUD overlay &amp; Discord!</div>';
+    }
+
+    const alertsList = document.getElementById('rpMarketAlertsList');
+    if (alertsList) {
+      alertsList.innerHTML = alerts.length
+        ? `<div style="display:flex; justify-content:space-between; align-items:center; font-size:10.5px; color:#86efac; font-family:var(--font-mono);">
+            <span>💰 RECENT MATCHED DEALS (${alerts.length})</span>
+            <button type="button" id="rpClearMarketAlertsBtn" class="btn btn-sm" style="padding:1px 6px; font-size:10px;">Clear</button>
+          </div>` +
+          alerts
+            .slice(0, 6)
+            .map((m) => `<div class="rp-market-alert-row" data-wx="${escapeHtml(m.wx)}" data-wy="${escapeHtml(m.wy)}" title="Click to focus shop on Tactical Map">
+              <span>🛒 <strong>${escapeHtml(m.quantity)}x ${escapeHtml(m.itemName)}</strong> @ ${escapeHtml(m.shopName)}</span>
+              <span style="font-family:var(--font-mono); color:#86efac;">${escapeHtml(m.costPerItem)} ${escapeHtml(m.currencyName)} [${escapeHtml(m.grid || '?')}]</span>
+            </div>`)
+            .join('')
+        : '';
+    }
+  }
+
+  function renderBmWatchlist() {
+    const bm = appState.battlemetrics || { serverId: '', serverName: '', watchlist: [] };
+    const statusEl = document.getElementById('bmServerStatusLabel');
+    if (statusEl) {
+      if (bm.serverId) {
+        const syncedStr = bmLastRefreshTs ? ` • Refreshed ${new Date(bmLastRefreshTs).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : '';
+        statusEl.textContent = `🔗 Linked: ${bm.serverName || ('Server #' + bm.serverId)} (ID ${bm.serverId}) • ${bmLiveOnlinePlayers.length} online visible${syncedStr}`;
+      } else {
+        statusEl.textContent = 'No BattleMetrics server linked yet — search your server above to track rival clans live.';
+      }
+    }
+
+    const watchlist = Array.isArray(bm.watchlist) ? bm.watchlist : [];
+    const rowsEl = document.getElementById('bmWatchlistRows');
+    if (rowsEl) {
+      rowsEl.innerHTML = watchlist.length
+        ? watchlist
+            .map((rawName) => {
+              const name = typeof rawName === 'string' ? rawName : String(rawName?.name || '');
+              const needle = name.toLowerCase();
+              const matched = bmLiveOnlinePlayers.filter((p) => p.name.toLowerCase().includes(needle));
+              const isOnline = matched.length > 0;
+              const matchNote = isOnline ? `ONLINE (${matched.slice(0, 3).map((m) => m.name).join(', ')})` : 'OFFLINE';
+              return `<div class="bm-rival-row ${isOnline ? 'online' : ''}">
+                <div>
+                  <strong>${isOnline ? '🔴' : '⚫'} ${escapeHtml(name)}</strong>
+                  <div style="font-size:10.5px; font-family:var(--font-mono); color:${isOnline ? '#fca5a5' : 'var(--text-muted)'};">${escapeHtml(matchNote)}</div>
+                </div>
+                <button type="button" class="btn btn-sm bm-rival-del-btn" data-name="${escapeHtml(name)}" style="padding:1px 6px; font-size:10px;">✕</button>
+              </div>`;
+            })
+            .join('')
+        : '<div style="font-size:11.5px; color:var(--text-muted);">No rivals or neighbors tracked yet. Add a player name or clan tag above.</div>';
+    }
+
+    const countEl = document.getElementById('bmOnlinePlayersCount');
+    if (countEl) countEl.textContent = String(bmLiveOnlinePlayers.length);
+    const playersEl = document.getElementById('bmOnlinePlayersList');
+    if (playersEl) {
+      playersEl.innerHTML = bmLiveOnlinePlayers.length
+        ? bmLiveOnlinePlayers
+            .slice(0, 80)
+            .map((p) => `<button type="button" class="filter-pill bm-online-player-chip" data-name="${escapeHtml(p.name)}" title="Click to add to Rival Watchlist">+ ${escapeHtml(p.name)}</button>`)
+            .join('')
+        : '<span style="font-size:11px; color:var(--text-muted);">Click "Refresh Live" after linking a BattleMetrics server.</span>';
+    }
+  }
+
+  async function refreshBmOnlinePlayers(silent = false) {
+    const serverId = String(appState.battlemetrics?.serverId || '').trim();
+    if (!/^\d{1,20}$/.test(serverId)) {
+      if (!silent) showTacticalToast('Search & select a BattleMetrics server first.', 'warn');
+      return;
+    }
+    const btn = document.getElementById('bmRefreshWatchlistBtn');
+    if (btn) btn.disabled = true;
+    try {
+      const res = await fetch(`/api/battlemetrics/players/${encodeURIComponent(serverId)}`);
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && Array.isArray(data.players)) {
+        bmLiveOnlinePlayers = data.players;
+        bmLastRefreshTs = Date.now();
+        if (data.serverName && !appState.battlemetrics.serverName) {
+          appState.battlemetrics.serverName = data.serverName;
+        }
+        renderBmWatchlist();
+        if (!silent) showTacticalToast(`👁️ Loaded ${data.players.length} live players from BattleMetrics.`, 'ok');
+      } else if (!silent) {
+        showTacticalToast(`⚠️ ${data.error || 'BattleMetrics lookup failed'}`, 'err');
+      }
+    } catch (err) {
+      if (!silent) showTacticalToast(`⚠️ BattleMetrics error: ${err.message}`, 'err');
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  function initAiAndWipeModule() {
+    document.getElementById('aiStartWatchBtn')?.addEventListener('click', startLiveWindowWatch);
+    document.getElementById('aiOpenOverlayShortcutBtn')?.addEventListener('click', openWebHudOverlay);
+
+    document.getElementById('aiScanNowBtn')?.addEventListener('click', () => {
+      if (aiWatchVideo) {
+        captureLiveWatchFrame('manual', true);
+      } else {
+        document.getElementById('aiUploadImageInput')?.click();
+      }
+    });
+
+    document.getElementById('aiUploadImageBtn')?.addEventListener('click', () => {
+      document.getElementById('aiUploadImageInput')?.click();
+    });
+
+    document.getElementById('aiUploadImageInput')?.addEventListener('change', (e) => {
+      const file = e.target.files?.[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        if (typeof reader.result === 'string') {
+          sendScreenshotToAiWatch(reader.result, 'upload', true);
+        }
+      };
+      reader.readAsDataURL(file);
+      e.target.value = '';
+    });
+
+    // Global Ctrl+V screenshot paste when on AI & Wipe tab
+    document.addEventListener('paste', (e) => {
+      const aiTab = document.getElementById('tab-ai');
+      if (!aiTab || !aiTab.classList.contains('active')) return;
+      const items = Array.from(e.clipboardData?.items || []);
+      const imgItem = items.find((it) => it.type && it.type.startsWith('image/'));
+      if (!imgItem) return;
+      const file = imgItem.getAsFile();
+      if (!file) return;
+      e.preventDefault();
+      const reader = new FileReader();
+      reader.onload = () => {
+        if (typeof reader.result === 'string') {
+          sendScreenshotToAiWatch(reader.result, 'paste', true);
+        }
+      };
+      reader.readAsDataURL(file);
+    });
+
+    const pushAiPrefConfig = async () => {
+      const model = document.getElementById('aiModelSelect')?.value || 'gemini-3.8-flash';
+      const intervalSec = Math.max(5, parseInt(document.getElementById('aiIntervalSelect')?.value || '12', 10) || 12);
+      const voiceAlerts = Boolean(document.getElementById('aiVoiceToggleCb')?.checked);
+      appState.aiCoachConfig = { ...DEFAULT_AI_COACH_CONFIG, ...(appState.aiCoachConfig || {}), model, intervalSec, voiceAlerts };
+      saveLocalFallback();
+      try {
+        await fetch('/api/ai/config', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', ...(getSquadPin() ? { 'X-Squad-Pin': getSquadPin() } : {}) },
+          body: JSON.stringify({ model, intervalSec, voiceAlerts })
+        });
+      } catch (_) {}
+    };
+
+    document.getElementById('aiModelSelect')?.addEventListener('change', pushAiPrefConfig);
+    document.getElementById('aiIntervalSelect')?.addEventListener('change', pushAiPrefConfig);
+    document.getElementById('aiVoiceToggleCb')?.addEventListener('change', pushAiPrefConfig);
+
+    document.getElementById('aiCopyCalloutBtn')?.addEventListener('click', async () => {
+      const callout = appState.aiLatestAdvice?.callout || '';
+      if (!callout) return;
+      try {
+        await navigator.clipboard.writeText(callout);
+        showTacticalToast('📋 Tactical callout copied to clipboard!', 'ok');
+      } catch (_) {}
+    });
+
+    document.getElementById('aiAskBtn')?.addEventListener('click', () => {
+      const inp = document.getElementById('aiAskInput');
+      if (!inp || !inp.value.trim()) return;
+      const q = inp.value.trim();
+      inp.value = '';
+      askAiCoachQuestion(q);
+    });
+
+    document.getElementById('aiAskInput')?.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        document.getElementById('aiAskBtn')?.click();
+      }
+    });
+
+    document.getElementById('aiQuickAskPills')?.addEventListener('click', (e) => {
+      const btn = e.target.closest('.ai-quick-ask');
+      if (!btn) return;
+      askAiCoachQuestion(btn.getAttribute('data-q') || '');
+    });
+
+    // Wipe Progression Roadmap listeners
+    document.getElementById('wipeProgressionList')?.addEventListener('change', (e) => {
+      const cb = e.target.closest('.wipe-step-cb');
+      if (!cb) return;
+      const sid = cb.getAttribute('data-step-id');
+      const prev = { ...DEFAULT_WIPE_PROGRESSION, ...(appState.wipeProgression || {}) };
+      const set = new Set(Array.isArray(prev.completedStepIds) ? prev.completedStepIds : []);
+      if (cb.checked) set.add(sid);
+      else set.delete(sid);
+      appState.wipeProgression = { ...prev, completedStepIds: Array.from(set), updatedAt: Date.now() };
+      renderWipeProgression();
+      syncStateToServer();
+    });
+
+    document.getElementById('wipeGoalSelect')?.addEventListener('change', (e) => {
+      const prev = { ...DEFAULT_WIPE_PROGRESSION, ...(appState.wipeProgression || {}) };
+      appState.wipeProgression = { ...prev, wipeGoal: e.target.value, updatedAt: Date.now() };
+      syncStateToServer();
+    });
+
+    document.getElementById('resetWipeProgressBtn')?.addEventListener('click', () => {
+      const prev = { ...DEFAULT_WIPE_PROGRESSION, ...(appState.wipeProgression || {}) };
+      appState.wipeProgression = { ...prev, completedStepIds: [], updatedAt: Date.now() };
+      renderWipeProgression();
+      syncStateToServer();
+      showTacticalToast('🔄 Wipe Progression Roadmap reset for a fresh wipe!', 'ok');
+    });
+
+    // Market Subscriptions listeners
+    document.getElementById('rpSubAddBtn')?.addEventListener('click', () => {
+      const itemInp = document.getElementById('rpSubItemInput');
+      const maxInp = document.getElementById('rpSubMaxPriceInput');
+      const currInp = document.getElementById('rpSubCurrencyInput');
+      const chatCb = document.getElementById('rpSubNotifyChatCb');
+      const itemQuery = (itemInp?.value || '').trim();
+      if (!itemQuery) return;
+      const nextSub = {
+        id: `sub-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        itemQuery: itemQuery.slice(0, 60),
+        maxPrice: Math.max(0, Number(maxInp?.value || 0)),
+        currencyQuery: (currInp?.value || '').trim().slice(0, 40),
+        notifyTeamChat: Boolean(chatCb?.checked),
+        enabled: true,
+        createdAt: Date.now()
+      };
+      appState.marketSubscriptions = [nextSub, ...(Array.isArray(appState.marketSubscriptions) ? appState.marketSubscriptions : [])].slice(0, 30);
+      if (itemInp) itemInp.value = '';
+      if (maxInp) maxInp.value = '';
+      renderMarketSubscriptions();
+      syncStateToServer();
+      showTacticalToast(`🔔 Market alert active for "${nextSub.itemQuery}"!`, 'ok');
+    });
+
+    document.getElementById('rpMarketSubsList')?.addEventListener('change', (e) => {
+      const cb = e.target.closest('.rp-sub-toggle-cb');
+      if (!cb) return;
+      const sid = cb.getAttribute('data-sub-id');
+      appState.marketSubscriptions = (appState.marketSubscriptions || []).map((s) =>
+        String(s.id) === String(sid) ? { ...s, enabled: cb.checked } : s
+      );
+      renderMarketSubscriptions();
+      syncStateToServer();
+    });
+
+    document.getElementById('rpMarketSubsList')?.addEventListener('click', (e) => {
+      const del = e.target.closest('.rp-sub-del-btn');
+      if (!del) return;
+      const sid = del.getAttribute('data-sub-id');
+      appState.marketSubscriptions = (appState.marketSubscriptions || []).filter((s) => String(s.id) !== String(sid));
+      renderMarketSubscriptions();
+      syncStateToServer();
+    });
+
+    document.getElementById('rpMarketAlertsList')?.addEventListener('click', (e) => {
+      if (e.target.closest('#rpClearMarketAlertsBtn')) {
+        appState.marketAlerts = [];
+        renderMarketSubscriptions();
+        syncStateToServer();
+        return;
+      }
+      const row = e.target.closest('.rp-market-alert-row');
+      if (!row) return;
+      const wx = Number(row.getAttribute('data-wx'));
+      const wy = Number(row.getAttribute('data-wy'));
+      if (Number.isFinite(wx) && Number.isFinite(wy) && typeof bfFocusWorldCoords === 'function') {
+        bfFocusWorldCoords(wx, wy, 2.4);
+      }
+    });
+
+    // BattleMetrics Rival Watchlist listeners
+    document.getElementById('bmServerSearchBtn')?.addEventListener('click', async () => {
+      const inp = document.getElementById('bmServerSearchInput');
+      const resBox = document.getElementById('bmServerSearchResults');
+      const q = (inp?.value || '').trim();
+      if (!q) return;
+      if (/^\d{4,20}$/.test(q)) {
+        appState.battlemetrics = { ...(appState.battlemetrics || { watchlist: [] }), serverId: q, serverName: `Server #${q}` };
+        syncStateToServer();
+        renderBmWatchlist();
+        refreshBmOnlinePlayers();
+        return;
+      }
+      if (resBox) {
+        resBox.style.display = 'flex';
+        resBox.innerHTML = '<div style="font-size:11px; color:var(--text-secondary);">⏳ Searching BattleMetrics...</div>';
+      }
+      try {
+        const resp = await fetch(`/api/battlemetrics/search?q=${encodeURIComponent(q)}`);
+        const data = await resp.json().catch(() => ({}));
+        const rows = Array.isArray(data.data) ? data.data : [];
+        if (resBox) {
+          resBox.innerHTML = rows.length
+            ? rows
+                .slice(0, 8)
+                .map((sv) => {
+                  const a = sv.attributes || {};
+                  return `<button type="button" class="btn btn-sm bm-pick-server-btn" data-sid="${escapeHtml(sv.id)}" data-sname="${escapeHtml(a.name || '')}" style="justify-content:space-between; text-align:left; font-size:11px;">
+                    <span>${escapeHtml(a.name || sv.id)}</span>
+                    <span style="font-family:var(--font-mono); color:#86efac;">${escapeHtml(a.players ?? '?')}/${escapeHtml(a.maxPlayers ?? '?')}</span>
+                  </button>`;
+                })
+                .join('')
+            : '<div style="font-size:11px; color:var(--text-muted);">No matching Rust servers found.</div>';
+        }
+      } catch (err) {
+        if (resBox) resBox.innerHTML = `<div style="font-size:11px; color:#fca5a5;">⚠️ ${escapeHtml(err.message)}</div>`;
+      }
+    });
+
+    document.getElementById('bmServerSearchResults')?.addEventListener('click', (e) => {
+      const btn = e.target.closest('.bm-pick-server-btn');
+      if (!btn) return;
+      const sid = btn.getAttribute('data-sid');
+      const sname = btn.getAttribute('data-sname') || `Server #${sid}`;
+      appState.battlemetrics = { ...(appState.battlemetrics || { watchlist: [] }), serverId: sid, serverName: sname };
+      const resBox = document.getElementById('bmServerSearchResults');
+      if (resBox) resBox.style.display = 'none';
+      syncStateToServer();
+      renderBmWatchlist();
+      refreshBmOnlinePlayers();
+    });
+
+    document.getElementById('bmRefreshWatchlistBtn')?.addEventListener('click', () => refreshBmOnlinePlayers(false));
+
+    const addRivalName = (rawName) => {
+      const name = String(rawName || '').trim().slice(0, 48);
+      if (!name) return;
+      const bm = appState.battlemetrics || { serverId: '', serverName: '', watchlist: [] };
+      const list = Array.isArray(bm.watchlist) ? [...bm.watchlist] : [];
+      if (!list.some((x) => String(typeof x === 'string' ? x : x?.name || '').toLowerCase() === name.toLowerCase())) {
+        list.unshift(name);
+      }
+      appState.battlemetrics = { ...bm, watchlist: list.slice(0, 40) };
+      renderBmWatchlist();
+      syncStateToServer();
+    };
+
+    document.getElementById('bmAddRivalBtn')?.addEventListener('click', () => {
+      const inp = document.getElementById('bmAddRivalInput');
+      if (!inp || !inp.value.trim()) return;
+      addRivalName(inp.value);
+      inp.value = '';
+    });
+
+    document.getElementById('bmAddRivalInput')?.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        document.getElementById('bmAddRivalBtn')?.click();
+      }
+    });
+
+    document.getElementById('bmWatchlistRows')?.addEventListener('click', (e) => {
+      const del = e.target.closest('.bm-rival-del-btn');
+      if (!del) return;
+      const target = String(del.getAttribute('data-name') || '').toLowerCase();
+      const bm = appState.battlemetrics || { serverId: '', serverName: '', watchlist: [] };
+      appState.battlemetrics = {
+        ...bm,
+        watchlist: (bm.watchlist || []).filter((x) => String(typeof x === 'string' ? x : x?.name || '').toLowerCase() !== target)
+      };
+      renderBmWatchlist();
+      syncStateToServer();
+    });
+
+    document.getElementById('bmOnlinePlayersList')?.addEventListener('click', (e) => {
+      const chip = e.target.closest('.bm-online-player-chip');
+      if (!chip) return;
+      addRivalName(chip.getAttribute('data-name') || '');
+      showTacticalToast(`👁️ Added ${chip.getAttribute('data-name')} to Rival Watchlist!`, 'ok');
+    });
+
+    cleanupCallbacks.push(() => stopLiveWindowWatch(''));
+  }
+
+  // =========================================================================
   // MASTER RENDER & INITIALIZATION
   // =========================================================================
   function renderAll() {
@@ -14809,6 +15804,10 @@
     syncRustPlusShopUiFromState();
     renderShopLiveMap();
     renderRustPlusHeaderAndWidgets();
+    renderMarketSubscriptions();
+    renderAiWatcherPanel();
+    renderWipeProgression();
+    renderBmWatchlist();
     if (bfMapData) renderBaseFinderMap();
   }
 
@@ -14830,6 +15829,7 @@
     safeRun(initRecyclerDieselDecayModule);
     safeRun(initRustPlusModule);
     safeRun(initBaseFinderModule);
+    safeRun(initAiAndWipeModule);
     safeRun(renderAll);
     safeRun(initSquadSSE);
   });
