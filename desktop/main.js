@@ -15,8 +15,10 @@ const fs = require('fs');
 const http = require('http');
 const https = require('https');
 const crypto = require('crypto');
+const { execFile } = require('child_process');
 
 const IS_SMOKE_TEST = process.argv.includes('--smoke-test');
+const IS_AUTO_RUST = process.argv.includes('--auto-rust');
 const DEFAULT_SERVER_URL = (process.env.RUST_COMPANION_URL || 'http://82.67.58.99:2456').replace(/\/+$/, '');
 const ALLOWED_MODELS = new Set(['gemini-3.8-flash', 'gemini-3.5-flash-lite', 'gemini-4-argon']);
 
@@ -44,7 +46,8 @@ let config = {
   squadPin: process.env.SQUAD_PIN || '',
   model: ALLOWED_MODELS.has(process.env.RUST_AI_MODEL) ? process.env.RUST_AI_MODEL : 'gemini-3.8-flash',
   intervalSec: 12,
-  overlayBounds: null
+  overlayBounds: null,
+  autoCloseWithRust: true
 };
 
 let geminiKey = '';
@@ -54,6 +57,9 @@ let keyHint = '';
 let clickThrough = false;
 let isWatching = false;
 let watchTimer = null;
+let rustLifecycleTimer = null;
+let sawRustRunning = IS_AUTO_RUST;
+let rustMissingTicks = 0;
 let scanBusy = false;
 let lastFrameHash = '';
 let lastStatus = 'F9 Hide • Alt+L Lock • Alt+G Scan';
@@ -78,6 +84,9 @@ function loadConfig() {
         }
         if (parsed.overlayBounds && typeof parsed.overlayBounds === 'object') {
           config.overlayBounds = parsed.overlayBounds;
+        }
+        if (typeof parsed.autoCloseWithRust === 'boolean') {
+          config.autoCloseWithRust = parsed.autoCloseWithRust;
         }
       }
     }
@@ -559,6 +568,16 @@ function rebuildTrayMenu() {
       click: toggleLiveWatch
     },
     { label: '🧠 AI Model', submenu: modelItems },
+    {
+      label: '🎮 Auto-Close When Rust Exits',
+      type: 'checkbox',
+      checked: Boolean(config.autoCloseWithRust),
+      click: (item) => {
+        config.autoCloseWithRust = Boolean(item.checked);
+        saveConfig();
+        rebuildTrayMenu();
+      }
+    },
     { type: 'separator' },
     {
       label: '🔄 Reload UI from Pterodactyl',
@@ -615,6 +634,43 @@ function wireIpc() {
   });
 }
 
+function checkRustRunning() {
+  return new Promise((resolve) => {
+    if (process.platform !== 'win32') return resolve(false);
+    execFile(
+      'tasklist',
+      ['/FI', 'IMAGENAME eq RustClient.exe', '/NH'],
+      { windowsHide: true, timeout: 3000 },
+      (err, stdout) => {
+        if (err) return resolve(false);
+        resolve(/RustClient\.exe/i.test(String(stdout || '')));
+      }
+    );
+  });
+}
+
+function startRustExitWatcher() {
+  if (process.platform !== 'win32' || IS_SMOKE_TEST) return;
+  if (rustLifecycleTimer) clearInterval(rustLifecycleTimer);
+  const poll = async () => {
+    const running = await checkRustRunning();
+    if (running) {
+      sawRustRunning = true;
+      rustMissingTicks = 0;
+      return;
+    }
+    if (sawRustRunning && config.autoCloseWithRust) {
+      rustMissingTicks += 1;
+      if (rustMissingTicks >= 2) {
+        isQuitting = true;
+        app.quit();
+      }
+    }
+  };
+  rustLifecycleTimer = setInterval(poll, 3000);
+  poll();
+}
+
 app.on('second-instance', () => {
   showDashboardWindow();
 });
@@ -635,6 +691,7 @@ app.whenReady().then(() => {
           hasGeminiKey: Boolean(geminiKey),
           keySource,
           model: config.model,
+          autoCloseWithRust: Boolean(config.autoCloseWithRust),
           mainWindowCreated: Boolean(mainWin && !mainWin.isDestroyed()),
           overlayWindowCreated: Boolean(overlayWin && !overlayWin.isDestroyed()),
           overlayTransparent: true,
@@ -653,10 +710,12 @@ app.whenReady().then(() => {
   tray.on('click', showDashboardWindow);
   rebuildTrayMenu();
   registerHotkeys();
+  startRustExitWatcher();
 });
 
 app.on('will-quit', () => {
   if (watchTimer) clearInterval(watchTimer);
+  if (rustLifecycleTimer) clearInterval(rustLifecycleTimer);
   globalShortcut.unregisterAll();
 });
 
