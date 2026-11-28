@@ -378,15 +378,27 @@ body::before {
   }
 }
 
-@media (max-width: 1260px) {
+@media (max-width: 1460px) {
   .nav-tab {
-    font-size: 11px;
+    font-size: 11.2px;
     padding: 6px 7px;
     gap: 4px;
   }
   .nav-badge {
     padding: 1px 4px;
     font-size: 8.5px;
+  }
+}
+
+@media (max-width: 1320px) {
+  .nav-inner {
+    padding: 5px 10px;
+    gap: 2px;
+  }
+  .nav-tab {
+    font-size: 10.8px;
+    padding: 6px 5px;
+    gap: 3px;
   }
 }
 
