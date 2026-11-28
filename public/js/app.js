@@ -15339,7 +15339,7 @@
         threatEl.textContent = 'STANDBY';
         if (metaEl) metaEl.textContent = 'No scan yet';
         headEl.textContent = 'Ready to coach your wipe';
-        actEl.textContent = 'Ask a tactical question below, paste a screenshot (Ctrl+V), start Live Watch, or run Launch-Rust-Overlay.bat.';
+        actEl.textContent = 'Ask a tactical question below, paste a screenshot (Ctrl+V), start Live Watch, or run Launch-Rust-Companion.bat.';
         bulEl.innerHTML = '';
         if (nextEl) nextEl.style.display = 'none';
         if (callRow) callRow.style.display = 'none';

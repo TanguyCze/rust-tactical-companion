@@ -363,18 +363,30 @@ body::before {
   background: rgba(124, 45, 18, 0.45);
 }
 
-@media (max-width: 1520px) {
+@media (max-width: 1860px) {
   .nav-tab {
-    font-size: 11.5px;
+    font-size: 12px;
     padding: 7px 9px;
     gap: 5px;
   }
   .nav-badge {
-    padding: 1px 4px;
-    font-size: 9px;
+    padding: 1px 5px;
+    font-size: 9.5px;
   }
   .nav-shortcut-hint {
     display: none;
+  }
+}
+
+@media (max-width: 1260px) {
+  .nav-tab {
+    font-size: 11px;
+    padding: 6px 7px;
+    gap: 4px;
+  }
+  .nav-badge {
+    padding: 1px 4px;
+    font-size: 8.5px;
   }
 }
 
