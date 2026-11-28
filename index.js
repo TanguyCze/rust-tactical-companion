@@ -64,7 +64,12 @@ const DEFAULT_STATE = {
   battlemetrics: {
     serverId: '',
     serverName: '',
-    watchlist: []
+    watchlist: [],
+    autoPoll: true,
+    liveOnlineMatches: {},
+    onlinePlayersCount: 0,
+    lastCheckedAt: 0,
+    recentEvents: []
   },
   discordWebhookUrl: '',
   discordConfig: {
@@ -2949,19 +2954,25 @@ async function applyVendingSnapshotToState(snapshot, cfg) {
     updatedAt: nowTs
   };
 
-  // Auto-start 15:00 Locked Crate timers when enabled
-  if ((cfg?.autoEventTimers ?? squadState.rustPlusShopConfig?.autoEventTimers) !== false && newEvents.some((e) => e.type === 6)) {
+  // Auto-start event timers (Locked Crate 15m, Patrol Heli 15m roam, Cargo Ship 45m) when enabled
+  if ((cfg?.autoEventTimers ?? squadState.rustPlusShopConfig?.autoEventTimers) !== false && newEvents.some((e) => e.type === 6 || e.type === 5 || e.type === 8)) {
     const existingTimers = Array.isArray(squadState.activeTimers) ? [...squadState.activeTimers] : [];
+    const AUTO_EVENT_DUR = {
+      6: { namePrefix: 'Locked Crate', category: 'Locked Crate', durationSec: 900 },
+      8: { namePrefix: 'Patrol Heli', category: 'World Event', durationSec: 900 },
+      5: { namePrefix: 'Cargo Ship', category: 'World Event', durationSec: 2700 }
+    };
     for (const ev of newEvents) {
-      if (ev.type !== 6) continue;
+      const spec = AUTO_EVENT_DUR[ev.type];
+      if (!spec) continue;
       const tid = `rp-evt-${ev.id}`;
       if (!existingTimers.some((t) => String(t.id) === tid && !t.paused && Number(t.endsAt || 0) > nowTs)) {
         existingTimers.unshift({
           id: tid,
-          name: `Locked Crate [${ev.grid}]`,
-          category: 'Locked Crate',
-          durationSec: 900,
-          endsAt: nowTs + 900 * 1000,
+          name: `${spec.namePrefix} [${ev.grid}]`,
+          category: spec.category,
+          durationSec: spec.durationSec,
+          endsAt: nowTs + spec.durationSec * 1000,
           startedAt: nowTs,
           paused: false
         });
@@ -3926,11 +3937,27 @@ const server = http.createServer(async (req, res) => {
             ...(squadState.raidStash || {}),
             ...(body.raidStash && typeof body.raidStash === 'object' && !Array.isArray(body.raidStash) ? body.raidStash : {})
           },
-          battlemetrics: {
-            ...DEFAULT_STATE.battlemetrics,
-            ...(squadState.battlemetrics || {}),
-            ...(body.battlemetrics && typeof body.battlemetrics === 'object' && !Array.isArray(body.battlemetrics) ? body.battlemetrics : {})
-          },
+          battlemetrics: (() => {
+            const prevBm = { ...DEFAULT_STATE.battlemetrics, ...(squadState.battlemetrics || {}) };
+            const incBm = body.battlemetrics && typeof body.battlemetrics === 'object' && !Array.isArray(body.battlemetrics) ? body.battlemetrics : {};
+            const nextServerId = incBm.serverId !== undefined
+              ? String(incBm.serverId || '').replace(/[^\d]/g, '').slice(0, 20)
+              : String(prevBm.serverId || '');
+            const changedServer = nextServerId !== String(prevBm.serverId || '');
+            return {
+              ...prevBm,
+              serverId: nextServerId,
+              serverName: incBm.serverName !== undefined ? String(incBm.serverName || '').slice(0, 120) : String(prevBm.serverName || ''),
+              watchlist: Array.isArray(incBm.watchlist)
+                ? incBm.watchlist.map((w) => String(typeof w === 'string' ? w : (w?.name || '')).trim().slice(0, 48)).filter(Boolean).slice(0, 40)
+                : (Array.isArray(prevBm.watchlist) ? prevBm.watchlist : []),
+              autoPoll: incBm.autoPoll !== undefined ? Boolean(incBm.autoPoll) : (prevBm.autoPoll !== false),
+              liveOnlineMatches: changedServer ? {} : (prevBm.liveOnlineMatches || {}),
+              onlinePlayersCount: changedServer ? 0 : Number(prevBm.onlinePlayersCount || 0),
+              lastCheckedAt: changedServer ? 0 : Number(prevBm.lastCheckedAt || 0),
+              recentEvents: changedServer ? [] : (Array.isArray(prevBm.recentEvents) ? prevBm.recentEvents : [])
+            };
+          })(),
           squadKeycards: {
             ...DEFAULT_STATE.squadKeycards,
             ...(squadState.squadKeycards || {}),
@@ -3963,6 +3990,15 @@ const server = http.createServer(async (req, res) => {
         delete squadState._syncRustPlus;
         saveState(squadState);
         broadcastState('state_update');
+        if (
+          squadState.battlemetrics?.autoPoll !== false &&
+          /^\d{1,20}$/.test(String(squadState.battlemetrics?.serverId || '')) &&
+          Array.isArray(squadState.battlemetrics?.watchlist) &&
+          squadState.battlemetrics.watchlist.length > 0 &&
+          body.battlemetrics
+        ) {
+          setTimeout(pollBattleMetricsWatchlist, 500);
+        }
         return sendJson(res, 200, { ok: true, state: sanitizeStateForClient(squadState) });
       }
     }
@@ -5018,7 +5054,102 @@ function checkActiveTimersForDiscord() {
   if (dirty) saveState(squadState);
 }
 
+let bmWatchlistSeededServer = '';
+let bmLastOnlineByRival = new Map();
+let bmPollInFlight = false;
+
+async function pollBattleMetricsWatchlist() {
+  if (bmPollInFlight) return;
+  const bm = squadState.battlemetrics || DEFAULT_STATE.battlemetrics;
+  const serverId = String(bm.serverId || '').trim();
+  const watchlist = Array.isArray(bm.watchlist)
+    ? bm.watchlist.map((w) => String(typeof w === 'string' ? w : (w?.name || '')).trim()).filter(Boolean)
+    : [];
+  if (bm.autoPoll === false || !/^\d{1,20}$/.test(serverId) || watchlist.length === 0) return;
+
+  bmPollInFlight = true;
+  try {
+    const detailUrl = `https://api.battlemetrics.com/servers/${serverId}?include=player`;
+    const detail = await fetchJsonHttps(detailUrl, BM_TOKEN || '');
+    const attrs = detail?.data?.attributes || {};
+    const included = Array.isArray(detail?.included) ? detail.included : [];
+    const players = included
+      .filter((item) => item && item.type === 'player')
+      .map((item) => String(item.attributes?.name || '').slice(0, 64))
+      .filter(Boolean);
+
+    const liveMatches = {};
+    const transitions = [];
+    const isSeedRun = bmWatchlistSeededServer !== serverId;
+    if (isSeedRun) {
+      bmLastOnlineByRival = new Map();
+      bmWatchlistSeededServer = serverId;
+    }
+
+    const nowTs = Date.now();
+    for (const rival of watchlist) {
+      const needle = rival.toLowerCase();
+      const matched = players.filter((p) => p.toLowerCase().includes(needle)).slice(0, 8);
+      liveMatches[rival] = matched;
+      const isNowOnline = matched.length > 0;
+      const wasOnline = bmLastOnlineByRival.has(needle) ? bmLastOnlineByRival.get(needle) : null;
+      bmLastOnlineByRival.set(needle, isNowOnline);
+      if (!isSeedRun && wasOnline !== null && wasOnline !== isNowOnline) {
+        transitions.push({
+          id: `bm-${nowTs}-${Math.random().toString(36).slice(2, 6)}`,
+          ts: nowTs,
+          rival,
+          status: isNowOnline ? 'online' : 'offline',
+          matchedNames: matched
+        });
+      }
+    }
+
+    const prevEvents = Array.isArray(squadState.battlemetrics?.recentEvents) ? squadState.battlemetrics.recentEvents : [];
+    squadState.battlemetrics = {
+      ...DEFAULT_STATE.battlemetrics,
+      ...(squadState.battlemetrics || {}),
+      serverName: String(attrs.name || squadState.battlemetrics?.serverName || ''),
+      liveOnlineMatches: liveMatches,
+      onlinePlayersCount: Number(attrs.players ?? players.length),
+      lastCheckedAt: nowTs,
+      recentEvents: [...transitions, ...prevEvents].slice(0, 15)
+    };
+    saveState(squadState);
+    broadcastState('state_update');
+
+    if (transitions.length > 0) {
+      const settings = resolveDiscordSettings();
+      const hasTarget = Boolean(
+        isValidDiscordWebhookUrl(settings.webhookUrl) ||
+          (settings.botToken && (settings.channelId || settings.dmUserId))
+      );
+      if (hasTarget) {
+        const lines = transitions
+          .slice(0, 6)
+          .map((t) =>
+            t.status === 'online'
+              ? `• 🔴 **${t.rival}** is now **ONLINE** (${t.matchedNames.join(', ')})`
+              : `• 🟢 **${t.rival}** went **OFFLINE**`
+          )
+          .join('\n');
+        const hasOnline = transitions.some((t) => t.status === 'online');
+        sendDiscordNotification({
+          title: hasOnline ? '🚨 Rival Watchlist Alert: Enemy Online!' : '👁️ Rival Watchlist Update',
+          description: `${lines}${squadState.battlemetrics.serverName ? `\n\nServer: **${squadState.battlemetrics.serverName}**` : ''}`,
+          color: hasOnline ? 0xef4444 : 0x22c55e
+        }).catch(() => {});
+      }
+    }
+  } catch (_) {
+  } finally {
+    bmPollInFlight = false;
+  }
+}
+
 setInterval(checkActiveTimersForDiscord, 1000);
+setInterval(pollBattleMetricsWatchlist, 60000);
+setTimeout(pollBattleMetricsWatchlist, 8000);
 configureRustPlusShopPoller();
 configureRustPlusCloudSyncPoller();
 

@@ -296,6 +296,81 @@
       justify-content: space-between;
       gap: 6px;
     }
+    .hud-desktop-tools {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      padding-top: 2px;
+      border-top: 1px solid rgba(148, 163, 184, 0.16);
+    }
+    body.click-through .hud-desktop-tools,
+    body.click-through .quick-timer-row {
+      display: none !important;
+    }
+    .hud-snap-group {
+      display: flex;
+      gap: 3px;
+    }
+    .hud-snap-btn {
+      background: rgba(30, 41, 59, 0.9);
+      color: #cbd5e1;
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      padding: 1px 5px;
+      font-size: 11px;
+      cursor: pointer;
+    }
+    .hud-snap-btn:hover { border-color: var(--cyan); color: #fff; }
+    .hud-opacity-wrap {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      font-size: 10px;
+      color: var(--muted);
+    }
+    .hud-opacity-wrap input[type="range"] {
+      width: 68px;
+      accent-color: var(--rust);
+      cursor: pointer;
+    }
+    .hud-card.upkeep-hot {
+      background: rgba(120, 53, 15, 0.45);
+      border-color: rgba(245, 158, 11, 0.85);
+    }
+    .hud-card.rivals-hot {
+      background: rgba(127, 29, 29, 0.42);
+      border-color: rgba(239, 68, 68, 0.78);
+    }
+    .intel-pills {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 4px;
+    }
+    .intel-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 2px 6px;
+      border-radius: 5px;
+      font-size: 10.5px;
+      font-weight: 600;
+      background: rgba(15, 23, 42, 0.82);
+      border: 1px solid rgba(148, 163, 184, 0.24);
+      color: #e2e8f0;
+    }
+    .intel-pill.dead { border-color: rgba(239, 68, 68, 0.55); color: #fca5a5; }
+    .intel-pill.evt { border-color: rgba(56, 189, 248, 0.48); color: #bae6fd; }
+    .quick-timer-row {
+      display: flex;
+      gap: 4px;
+      flex-wrap: wrap;
+    }
+    .hud-ai-foot-btns {
+      display: flex;
+      gap: 4px;
+      align-items: center;
+    }
   </style>
 </head>
 <body>
@@ -307,6 +382,7 @@
       </div>
       <div class="hud-meta" id="hudServerMeta">Connecting...</div>
       <div class="hud-actions">
+        <button type="button" class="hud-btn" id="hudAudioToggleBtn" title="Toggle HUD Sound Alerts">🔊</button>
         <button type="button" class="hud-btn" id="hudMiniToggleBtn" title="Toggle Compact / Full HUD">Mini</button>
         <button type="button" class="hud-btn" id="hudOpenMainBtn" title="Open Full Companion Dashboard">↗</button>
       </div>
@@ -317,6 +393,19 @@
         <button type="button" class="hud-btn accent" id="hudDesktopScanBtn" title="Capture Rust window &amp; scan now (Alt+G)">📸 Scan</button>
         <button type="button" class="hud-btn" id="hudDesktopWatchBtn" title="Toggle live 12s AI Watcher (Alt+W)">👁️ Watch: OFF</button>
         <button type="button" class="hud-btn ok" id="hudDesktopLockBtn" title="Toggle Click-Through Lock vs Drag (Alt+L)">🔓 Drag</button>
+      </div>
+      <div class="hud-desktop-tools" id="hudDesktopToolsRow">
+        <div class="hud-snap-group" title="Snap overlay to screen corner">
+          <button type="button" class="hud-snap-btn" data-corner="tl" title="Snap Top-Left">↖</button>
+          <button type="button" class="hud-snap-btn" data-corner="tr" title="Snap Top-Right">↗</button>
+          <button type="button" class="hud-snap-btn" data-corner="bl" title="Snap Bottom-Left">↙</button>
+          <button type="button" class="hud-snap-btn" data-corner="br" title="Snap Bottom-Right">↘</button>
+        </div>
+        <label class="hud-opacity-wrap" title="Adjust Overlay Opacity">
+          <span>🌫️</span>
+          <input type="range" id="hudOpacityRange" min="55" max="100" value="92" />
+          <span id="hudOpacityPct">92%</span>
+        </label>
       </div>
       <div class="hud-desktop-status">
         <span id="hudDesktopKeyBadge">KEY: CHECKING...</span>
@@ -332,18 +421,45 @@
       <div class="list-stack" id="hudAlarmList"></div>
     </section>
 
+    <section class="hud-card upkeep-hot" id="hudUpkeepCard" style="display:none;">
+      <div class="hud-card-title">
+        <span>⚠️ LOW TC UPKEEP WARNING</span>
+        <span class="badge caution" id="hudUpkeepCount">0</span>
+      </div>
+      <div class="list-stack" id="hudUpkeepList"></div>
+    </section>
+
+    <section class="hud-card rivals-hot" id="hudRivalsCard" style="display:none;">
+      <div class="hud-card-title">
+        <span>🔴 RIVALS ONLINE NOW</span>
+        <span class="badge danger" id="hudRivalsCount">0</span>
+      </div>
+      <div class="list-stack" id="hudRivalsList"></div>
+    </section>
+
+    <section class="hud-card mini-hide" id="hudLiveIntelCard" style="display:none;">
+      <div class="hud-card-title">
+        <span>📡 LIVE WORLD EVENTS &amp; SQUAD GPS</span>
+        <span class="muted" id="hudLiveIntelMeta">Rust+</span>
+      </div>
+      <div class="intel-pills" id="hudLiveIntelPills"></div>
+    </section>
+
     <section class="hud-card" id="hudAiCard">
       <div class="hud-card-title">
         <span>🤖 AI TACTICAL COACH</span>
         <span class="badge safe" id="hudAiThreatBadge">STANDBY</span>
       </div>
       <div class="ai-headline" id="hudAiHeadline">Waiting for live scan or question...</div>
-      <div class="ai-action" id="hudAiAction">Start Live Watch in the AI &amp; Wipe tab or press Alt+G in Launch-Rust-Overlay.bat.</div>
+      <div class="ai-action" id="hudAiAction">Start Live Watch in the AI &amp; Wipe tab, launch Launch-Rust-Companion.bat, or press Alt+G.</div>
       <ul class="ai-bullets mini-hide" id="hudAiBullets"></ul>
       <div class="ai-next mini-hide" id="hudAiNext" style="display:none;"></div>
       <div class="ai-foot">
         <span id="hudAiMeta">No scan yet</span>
-        <button type="button" class="hud-btn accent" id="hudCopyCalloutBtn" style="display:none;">📋 Copy Callout</button>
+        <div class="hud-ai-foot-btns">
+          <button type="button" class="hud-btn ok" id="hudSendChatCalloutBtn" style="display:none;" title="Send AI callout to Rust In-Game Team Chat">💬 Chat</button>
+          <button type="button" class="hud-btn accent" id="hudCopyCalloutBtn" style="display:none;">📋 Copy</button>
+        </div>
       </div>
     </section>
 
@@ -366,6 +482,11 @@
       <div class="hud-card-title">
         <span>⏱️ ACTIVE TIMERS</span>
         <span id="hudTimersCount">0</span>
+      </div>
+      <div class="quick-timer-row mini-hide" id="hudQuickTimersBar">
+        <button type="button" class="hud-btn hud-qtimer-btn" data-name="Locked Crate" data-cat="Locked Crate" data-sec="900">+15m Crate</button>
+        <button type="button" class="hud-btn hud-qtimer-btn" data-name="Bradley APC" data-cat="Monument" data-sec="3600">+60m Bradley</button>
+        <button type="button" class="hud-btn hud-qtimer-btn" data-name="Oil / Heli" data-cat="World Event" data-sec="600">+10m Oil/Heli</button>
       </div>
       <div class="list-stack" id="hudTimersList">
         <div class="muted">No active timers running.</div>
@@ -415,6 +536,48 @@
 
     let liveState = null;
     let currentNextStepId = null;
+    let hudAudioCtx = null;
+    let hudAudioMuted = false;
+    let hudAlertsSeeded = false;
+    let prevAlarmIds = '';
+    let prevAiTs = 0;
+    let prevBmEventId = '';
+
+    try {
+      hudAudioMuted = localStorage.getItem('rustHudAudioMuted') === '1';
+    } catch (_) {}
+
+    function updateHudAudioButton() {
+      const btn = document.getElementById('hudAudioToggleBtn');
+      if (btn) {
+        btn.textContent = hudAudioMuted ? '🔇' : '🔊';
+        btn.title = hudAudioMuted ? 'HUD Sound Alerts Muted (Click to Enable)' : 'HUD Sound Alerts ON (Click to Mute)';
+      }
+    }
+
+    function playHudChime(kind = 'info') {
+      if (hudAudioMuted) return;
+      try {
+        const Ctx = window.AudioContext || window.webkitAudioContext;
+        if (!Ctx) return;
+        if (!hudAudioCtx) hudAudioCtx = new Ctx();
+        if (hudAudioCtx.state === 'suspended') hudAudioCtx.resume().catch(() => {});
+        const now = hudAudioCtx.currentTime;
+        const notes = kind === 'alarm' ? [880, 660, 990] : kind === 'rival' ? [740, 932] : [660, 880];
+        notes.forEach((freq, idx) => {
+          const osc = hudAudioCtx.createOscillator();
+          const gain = hudAudioCtx.createGain();
+          osc.type = kind === 'alarm' ? 'sawtooth' : 'triangle';
+          osc.frequency.setValueAtTime(freq, now + idx * 0.11);
+          gain.gain.setValueAtTime(0.08, now + idx * 0.11);
+          gain.gain.exponentialRampToValueAtTime(0.001, now + idx * 0.11 + 0.16);
+          osc.connect(gain);
+          gain.connect(hudAudioCtx.destination);
+          osc.start(now + idx * 0.11);
+          osc.stop(now + idx * 0.11 + 0.17);
+        });
+      } catch (_) {}
+    }
 
     function escapeHtml(str) {
       return String(str ?? '')
@@ -470,6 +633,85 @@
         alarmCard.style.display = 'none';
       }
 
+      // Low TC Upkeep Warnings (< 6h remaining)
+      const nowSec = Math.floor(Date.now() / 1000);
+      const lowUpkeep = devices.filter((d) => {
+        if (d.entityType !== 'storage' || !d.hasProtection || !d.protectionExpiry) return false;
+        const rem = Number(d.protectionExpiry) - nowSec;
+        return rem > 0 && rem < 21600;
+      });
+      const ukCard = document.getElementById('hudUpkeepCard');
+      if (lowUpkeep.length > 0) {
+        ukCard.style.display = '';
+        document.getElementById('hudUpkeepCount').textContent = `${lowUpkeep.length}`;
+        document.getElementById('hudUpkeepList').innerHTML = lowUpkeep
+          .slice(0, 4)
+          .map((d) => {
+            const hrs = ((Number(d.protectionExpiry) - nowSec) / 3600).toFixed(1);
+            return `<div class="timer-row"><span>⏳ ${escapeHtml(d.name || ('TC #' + d.entityId))}</span><strong style="color:#fde68a;">${hrs}h left</strong></div>`;
+          })
+          .join('');
+      } else {
+        ukCard.style.display = 'none';
+      }
+
+      // BattleMetrics Live Online Rivals Strip
+      const bmMatches = st.battlemetrics?.liveOnlineMatches && typeof st.battlemetrics.liveOnlineMatches === 'object'
+        ? st.battlemetrics.liveOnlineMatches
+        : {};
+      const onlineRivals = Object.entries(bmMatches)
+        .filter(([, names]) => Array.isArray(names) && names.length > 0);
+      const rivCard = document.getElementById('hudRivalsCard');
+      if (onlineRivals.length > 0) {
+        rivCard.style.display = '';
+        document.getElementById('hudRivalsCount').textContent = `${onlineRivals.length} ONLINE`;
+        document.getElementById('hudRivalsList').innerHTML = onlineRivals
+          .slice(0, 4)
+          .map(([rival, names]) => `<div class="timer-row urgent"><span>🔴 <strong>${escapeHtml(rival)}</strong></span><span>${escapeHtml(names.slice(0, 2).join(', '))}</span></div>`)
+          .join('');
+      } else {
+        rivCard.style.display = 'none';
+      }
+
+      // Live World Events & Squad GPS Pills
+      const liveEvents = Array.isArray(tel.liveEvents) ? tel.liveEvents : [];
+      const members = Array.isArray(tel.teamMembers) ? tel.teamMembers : [];
+      const gpsOnlineOrDead = members.filter((m) => m.isOnline || !m.isAlive).slice(0, 6);
+      const intelCard = document.getElementById('hudLiveIntelCard');
+      const intelPills = document.getElementById('hudLiveIntelPills');
+      if (liveEvents.length > 0 || gpsOnlineOrDead.length > 0) {
+        intelCard.style.display = '';
+        document.getElementById('hudLiveIntelMeta').textContent = `${liveEvents.length} evt • ${gpsOnlineOrDead.length} squad`;
+        const evtHtml = liveEvents
+          .slice(0, 4)
+          .map((ev) => `<span class="intel-pill evt">${escapeHtml(ev.icon || '⚡')} ${escapeHtml(ev.label)} [${escapeHtml(ev.grid || '?')}]</span>`)
+          .join('');
+        const gpsHtml = gpsOnlineOrDead
+          .map((m) => `<span class="intel-pill ${m.isAlive ? '' : 'dead'}">${m.isAlive ? '🟢' : '💀'} ${escapeHtml(m.name)} [${escapeHtml(m.grid || '?')}]</span>`)
+          .join('');
+        intelPills.innerHTML = evtHtml + gpsHtml;
+      } else {
+        intelCard.style.display = 'none';
+      }
+
+      // Sound alert triggers (after initial load)
+      const curAlarmKey = hotAlarms.map((a) => a.entityId).sort().join(',');
+      const curAiTs = Number(st.aiLatestAdvice?.analyzedAt || 0);
+      const curBmEvtId = String(st.battlemetrics?.recentEvents?.[0]?.id || '');
+      if (!hudAlertsSeeded) {
+        hudAlertsSeeded = true;
+        prevAlarmIds = curAlarmKey;
+        prevAiTs = curAiTs;
+        prevBmEventId = curBmEvtId;
+      } else {
+        if (curAlarmKey && curAlarmKey !== prevAlarmIds) playHudChime('alarm');
+        else if (curBmEvtId && curBmEvtId !== prevBmEventId && st.battlemetrics?.recentEvents?.[0]?.status === 'online') playHudChime('rival');
+        else if (curAiTs > prevAiTs && st.aiLatestAdvice?.threatLevel === 'danger') playHudChime('alarm');
+        prevAlarmIds = curAlarmKey;
+        if (curAiTs > prevAiTs) prevAiTs = curAiTs;
+        if (curBmEvtId) prevBmEventId = curBmEvtId;
+      }
+
       // Quick Smart Switches
       const switches = devices.filter((d) => d.entityType === 'switch');
       const swCard = document.getElementById('hudSwitchesCard');
@@ -492,6 +734,7 @@
       const nextEl = document.getElementById('hudAiNext');
       const metaEl = document.getElementById('hudAiMeta');
       const copyBtn = document.getElementById('hudCopyCalloutBtn');
+      const chatBtn = document.getElementById('hudSendChatCalloutBtn');
       if (adv) {
         const threat = ['safe', 'caution', 'danger', 'opportunity'].includes(adv.threatLevel) ? adv.threatLevel : 'safe';
         badgeEl.className = `badge ${threat}`;
@@ -513,18 +756,24 @@
         if (adv.callout) {
           copyBtn.style.display = '';
           copyBtn.dataset.callout = adv.callout;
+          if (chatBtn) {
+            chatBtn.style.display = '';
+            chatBtn.dataset.callout = adv.callout;
+          }
         } else {
           copyBtn.style.display = 'none';
+          if (chatBtn) chatBtn.style.display = 'none';
         }
       } else {
         badgeEl.className = 'badge safe';
         badgeEl.textContent = 'STANDBY';
         headEl.textContent = 'Waiting for live scan or question...';
-        actEl.textContent = 'Start Live Watch in AI & Wipe tab or press Alt+G in Launch-Rust-Overlay.bat.';
+        actEl.textContent = 'Start Live Watch in AI & Wipe tab, launch Launch-Rust-Companion.bat, or press Alt+G.';
         bulEl.innerHTML = '';
         nextEl.style.display = 'none';
         metaEl.textContent = 'No scan yet';
         copyBtn.style.display = 'none';
+        if (chatBtn) chatBtn.style.display = 'none';
       }
 
       // Wipe Progression
@@ -648,6 +897,13 @@
       if (hkEl && st.lastStatus) {
         hkEl.textContent = String(st.lastStatus).slice(0, 42);
       }
+      if (typeof st.opacity === 'number') {
+        const pct = Math.round(Math.min(1, Math.max(0.55, st.opacity)) * 100);
+        const rng = document.getElementById('hudOpacityRange');
+        const pctLbl = document.getElementById('hudOpacityPct');
+        if (rng && document.activeElement !== rng) rng.value = String(pct);
+        if (pctLbl) pctLbl.textContent = `${pct}%`;
+      }
     }
 
     function initDesktopBridge() {
@@ -661,6 +917,16 @@
       document.getElementById('hudDesktopScanBtn')?.addEventListener('click', () => api.scanNow());
       document.getElementById('hudDesktopWatchBtn')?.addEventListener('click', () => api.toggleWatch());
       document.getElementById('hudDesktopLockBtn')?.addEventListener('click', () => api.toggleClickThrough());
+      document.querySelectorAll('.hud-snap-btn').forEach((btn) => {
+        btn.addEventListener('click', () => api.snapCorner && api.snapCorner(btn.dataset.corner));
+      });
+      const opRange = document.getElementById('hudOpacityRange');
+      opRange?.addEventListener('input', (e) => {
+        const val = Math.max(55, Math.min(100, parseInt(e.target.value, 10) || 92));
+        const lbl = document.getElementById('hudOpacityPct');
+        if (lbl) lbl.textContent = `${val}%`;
+        if (typeof api.setOpacity === 'function') api.setOpacity(val / 100);
+      });
       if (typeof api.onStatusChange === 'function') {
         api.onStatusChange(applyDesktopOverlayStatus);
       }
@@ -670,8 +936,44 @@
     }
 
     initDesktopBridge();
+    updateHudAudioButton();
+
+    document.getElementById('hudAudioToggleBtn').addEventListener('click', () => {
+      hudAudioMuted = !hudAudioMuted;
+      try { localStorage.setItem('rustHudAudioMuted', hudAudioMuted ? '1' : '0'); } catch (_) {}
+      updateHudAudioButton();
+    });
 
     document.getElementById('hudCompleteNextBtn').addEventListener('click', completeNextMilestone);
+
+    document.getElementById('hudQuickTimersBar').addEventListener('click', async (e) => {
+      const btn = e.target.closest('.hud-qtimer-btn');
+      if (!btn) return;
+      const name = btn.dataset.name || 'Timer';
+      const category = btn.dataset.cat || 'Monument';
+      const sec = Math.max(30, parseInt(btn.dataset.sec || '900', 10) || 900);
+      const now = Date.now();
+      const newTimer = {
+        id: `hud-${now}-${Math.random().toString(36).slice(2, 6)}`,
+        name,
+        category,
+        durationSec: sec,
+        endsAt: now + sec * 1000,
+        startedAt: now,
+        paused: false
+      };
+      if (!liveState) liveState = {};
+      const nextTimers = [newTimer, ...(Array.isArray(liveState.activeTimers) ? liveState.activeTimers : [])].slice(0, 40);
+      liveState.activeTimers = nextTimers;
+      renderTimersOnly();
+      try {
+        await fetch('/api/state', {
+          method: 'POST',
+          headers: getPinHeaders(),
+          body: JSON.stringify({ activeTimers: nextTimers })
+        });
+      } catch (_) {}
+    });
 
     document.getElementById('hudCopyCalloutBtn').addEventListener('click', async (e) => {
       const txt = e.currentTarget.dataset.callout || '';
@@ -679,8 +981,28 @@
       try {
         await navigator.clipboard.writeText(txt);
         e.currentTarget.textContent = '✓ Copied';
-        setTimeout(() => { e.currentTarget.textContent = '📋 Copy Callout'; }, 1400);
+        setTimeout(() => { e.currentTarget.textContent = '📋 Copy'; }, 1400);
       } catch (_) {}
+    });
+
+    document.getElementById('hudSendChatCalloutBtn').addEventListener('click', async (e) => {
+      const btn = e.currentTarget;
+      const txt = btn.dataset.callout || '';
+      if (!txt) return;
+      btn.disabled = true;
+      try {
+        const res = await fetch('/api/shops/rustplus/team-chat', {
+          method: 'POST',
+          headers: getPinHeaders(),
+          body: JSON.stringify({ message: txt })
+        });
+        btn.textContent = res.ok ? '✓ Sent' : '⚠️ Err';
+      } catch (_) {
+        btn.textContent = '⚠️ Err';
+      } finally {
+        btn.disabled = false;
+        setTimeout(() => { btn.textContent = '💬 Chat'; }, 1800);
+      }
     });
 
     document.getElementById('hudSwitchesList').addEventListener('click', (e) => {

@@ -47,6 +47,7 @@ let config = {
   model: ALLOWED_MODELS.has(process.env.RUST_AI_MODEL) ? process.env.RUST_AI_MODEL : 'gemini-3.8-flash',
   intervalSec: 12,
   overlayBounds: null,
+  opacity: 0.92,
   autoCloseWithRust: true
 };
 
@@ -84,6 +85,9 @@ function loadConfig() {
         }
         if (parsed.overlayBounds && typeof parsed.overlayBounds === 'object') {
           config.overlayBounds = parsed.overlayBounds;
+        }
+        if (Number.isFinite(Number(parsed.opacity))) {
+          config.opacity = Math.min(1.0, Math.max(0.55, Number(parsed.opacity)));
         }
         if (typeof parsed.autoCloseWithRust === 'boolean') {
           config.autoCloseWithRust = parsed.autoCloseWithRust;
@@ -139,6 +143,7 @@ function getPublicStatus() {
     watching: isWatching,
     model: config.model,
     intervalSec: config.intervalSec,
+    opacity: config.opacity,
     hasKey: Boolean(geminiKey),
     keySource,
     keyHint,
@@ -436,6 +441,60 @@ function showDashboardWindow() {
   mainWin.focus();
 }
 
+function attachAutoRetry(win, url) {
+  let retryTimer = null;
+  win.webContents.on('did-fail-load', (_evt, errorCode) => {
+    if (errorCode === -3 || win.isDestroyed() || isQuitting) return;
+    if (retryTimer) clearTimeout(retryTimer);
+    retryTimer = setTimeout(() => {
+      if (!win.isDestroyed() && !isQuitting) {
+        win.loadURL(url).catch(() => {});
+      }
+    }, 3000);
+  });
+  win.on('closed', () => {
+    if (retryTimer) clearTimeout(retryTimer);
+    retryTimer = null;
+  });
+}
+
+function setOverlayOpacity(nextVal) {
+  const op = Math.min(1.0, Math.max(0.55, Number(nextVal) || 0.92));
+  config.opacity = Number(op.toFixed(2));
+  if (overlayWin && !overlayWin.isDestroyed()) {
+    overlayWin.setOpacity(config.opacity);
+  }
+  saveConfig();
+  broadcastDesktopStatus();
+}
+
+function snapOverlayToCorner(corner = 'tr') {
+  if (!overlayWin || overlayWin.isDestroyed()) return;
+  const display = screen.getPrimaryDisplay();
+  const wa = display.workArea;
+  const cur = overlayWin.getBounds();
+  const w = Math.max(310, cur.width || 384);
+  const h = Math.max(220, cur.height || 560);
+  const margin = 18;
+  let x = wa.x + wa.width - w - margin;
+  let y = wa.y + margin;
+  if (corner === 'tl') {
+    x = wa.x + margin;
+    y = wa.y + margin;
+  } else if (corner === 'bl') {
+    x = wa.x + margin;
+    y = wa.y + wa.height - h - margin;
+  } else if (corner === 'br') {
+    x = wa.x + wa.width - w - margin;
+    y = wa.y + wa.height - h - margin;
+  }
+  overlayWin.setBounds({ x: Math.round(x), y: Math.round(y), width: w, height: h });
+  config.overlayBounds = overlayWin.getBounds();
+  saveConfig();
+  lastStatus = `Snapped ${String(corner).toUpperCase()}`;
+  broadcastDesktopStatus();
+}
+
 function createMainWindow() {
   mainWin = new BrowserWindow({
     width: 1420,
@@ -446,7 +505,7 @@ function createMainWindow() {
     backgroundColor: '#0b0e14',
     icon: getAppIconPath(),
     autoHideMenuBar: true,
-    show: !IS_SMOKE_TEST,
+    show: !IS_SMOKE_TEST && !IS_AUTO_RUST,
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
@@ -459,7 +518,7 @@ function createMainWindow() {
   mainWin.webContents.setWindowOpenHandler(({ url }) => {
     if (url.includes('/overlay.html')) {
       if (overlayWin && !overlayWin.isDestroyed()) {
-        overlayWin.show();
+        overlayWin.showInactive();
         overlayWin.setAlwaysOnTop(true, 'screen-saver');
       } else {
         createOverlayWindow();
@@ -480,7 +539,9 @@ function createMainWindow() {
     }
   });
 
-  mainWin.loadURL(`${config.serverUrl}/`).catch(() => {});
+  const mainUrl = `${config.serverUrl}/`;
+  attachAutoRetry(mainWin, mainUrl);
+  mainWin.loadURL(mainUrl).catch(() => {});
 }
 
 function createOverlayWindow() {
@@ -511,7 +572,7 @@ function createOverlayWindow() {
     skipTaskbar: true,
     resizable: true,
     hasShadow: false,
-    show: !IS_SMOKE_TEST,
+    show: false,
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
@@ -520,9 +581,13 @@ function createOverlayWindow() {
     }
   });
 
+  overlayWin.setOpacity(config.opacity);
   overlayWin.setAlwaysOnTop(true, 'screen-saver');
   overlayWin.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
   overlayWin.setIgnoreMouseEvents(clickThrough, { forward: true });
+  if (!IS_SMOKE_TEST) {
+    overlayWin.showInactive();
+  }
 
   const saveOverlayPos = () => {
     if (!overlayWin || overlayWin.isDestroyed()) return;
@@ -536,7 +601,9 @@ function createOverlayWindow() {
     broadcastDesktopStatus();
   });
 
-  overlayWin.loadURL(`${config.serverUrl}/overlay.html?desktop=1`).catch(() => {});
+  const overlayUrl = `${config.serverUrl}/overlay.html?desktop=1`;
+  attachAutoRetry(overlayWin, overlayUrl);
+  overlayWin.loadURL(overlayUrl).catch(() => {});
 }
 
 function rebuildTrayMenu() {
@@ -552,6 +619,23 @@ function rebuildTrayMenu() {
     }
   }));
 
+  const snapItems = [
+    { label: 'Top-Right', corner: 'tr' },
+    { label: 'Top-Left', corner: 'tl' },
+    { label: 'Bottom-Right', corner: 'br' },
+    { label: 'Bottom-Left', corner: 'bl' }
+  ].map((s) => ({
+    label: s.label,
+    click: () => snapOverlayToCorner(s.corner)
+  }));
+
+  const opacityItems = [1.0, 0.9, 0.8, 0.7, 0.6].map((val) => ({
+    label: `${Math.round(val * 100)}%`,
+    type: 'radio',
+    checked: Math.abs((config.opacity || 0.92) - val) < 0.06,
+    click: () => setOverlayOpacity(val)
+  }));
+
   const menu = Menu.buildFromTemplate([
     { label: `Rust Tactical Companion (${keySource})`, enabled: false },
     { type: 'separator' },
@@ -561,6 +645,8 @@ function rebuildTrayMenu() {
       label: clickThrough ? '🔓 Unlock Overlay Drag (Alt+L)' : '🔒 Lock Click-Through (Alt+L)',
       click: () => setClickThrough(!clickThrough)
     },
+    { label: '📐 Snap Overlay Corner', submenu: snapItems },
+    { label: '🌫️ Overlay Opacity', submenu: opacityItems },
     { type: 'separator' },
     { label: '📸 Scan Rust Screen Now (Alt+G)', click: () => runAiScreenScan(true) },
     {
@@ -632,6 +718,14 @@ function wireIpc() {
     }
     return getPublicStatus();
   });
+  ipcMain.handle('overlay:snap-corner', (_evt, corner) => {
+    snapOverlayToCorner(corner);
+    return getPublicStatus();
+  });
+  ipcMain.handle('overlay:set-opacity', (_evt, opacity) => {
+    setOverlayOpacity(opacity);
+    return getPublicStatus();
+  });
 }
 
 function checkRustRunning() {
@@ -691,6 +785,7 @@ app.whenReady().then(() => {
           hasGeminiKey: Boolean(geminiKey),
           keySource,
           model: config.model,
+          opacity: config.opacity,
           autoCloseWithRust: Boolean(config.autoCloseWithRust),
           mainWindowCreated: Boolean(mainWin && !mainWin.isDestroyed()),
           overlayWindowCreated: Boolean(overlayWin && !overlayWin.isDestroyed()),

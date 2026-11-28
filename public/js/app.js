@@ -205,7 +205,12 @@
     battlemetrics: {
       serverId: '',
       serverName: '',
-      watchlist: []
+      watchlist: [],
+      autoPoll: true,
+      liveOnlineMatches: {},
+      onlinePlayersCount: 0,
+      lastCheckedAt: 0,
+      recentEvents: []
     },
     wipeProgression: { ...DEFAULT_WIPE_PROGRESSION },
     marketSubscriptions: [],
@@ -244,7 +249,17 @@
           conveyorFilters: Array.isArray(parsedSaved.conveyorFilters) ? parsedSaved.conveyorFilters : [],
           battlemetrics:
             parsedSaved.battlemetrics && typeof parsedSaved.battlemetrics === 'object'
-              ? { serverId: '', serverName: '', watchlist: [], ...parsedSaved.battlemetrics }
+              ? {
+                  serverId: '',
+                  serverName: '',
+                  watchlist: [],
+                  autoPoll: true,
+                  liveOnlineMatches: {},
+                  onlinePlayersCount: 0,
+                  lastCheckedAt: 0,
+                  recentEvents: [],
+                  ...parsedSaved.battlemetrics
+                }
               : appState.battlemetrics,
           rustPlusShopConfig: {
             ...DEFAULT_RUSTPLUS_SHOP_CONFIG,
@@ -282,6 +297,7 @@
   let lastSyncedStateJson = '';
   let lastNotifiedMarketAlertId = '';
   let lastNotifiedAiAdviceTs = 0;
+  let lastNotifiedBmEventId = '';
 
   async function syncStateToServer(includeRustPlus = false) {
     saveLocalFallback();
@@ -348,8 +364,28 @@
               squadKeycards: { ...DEFAULT_SQUAD_KEYCARDS, ...(appState.squadKeycards || {}), ...(msg.state.squadKeycards || {}) },
               battlemetrics:
                 msg.state.battlemetrics && typeof msg.state.battlemetrics === 'object'
-                  ? { serverId: '', serverName: '', watchlist: [], ...(appState.battlemetrics || {}), ...msg.state.battlemetrics }
-                  : (appState.battlemetrics || { serverId: '', serverName: '', watchlist: [] }),
+                  ? {
+                      serverId: '',
+                      serverName: '',
+                      watchlist: [],
+                      autoPoll: true,
+                      liveOnlineMatches: {},
+                      onlinePlayersCount: 0,
+                      lastCheckedAt: 0,
+                      recentEvents: [],
+                      ...(appState.battlemetrics || {}),
+                      ...msg.state.battlemetrics
+                    }
+                  : (appState.battlemetrics || {
+                      serverId: '',
+                      serverName: '',
+                      watchlist: [],
+                      autoPoll: true,
+                      liveOnlineMatches: {},
+                      onlinePlayersCount: 0,
+                      lastCheckedAt: 0,
+                      recentEvents: []
+                    }),
               rustPlusShopConfig: {
                 ...DEFAULT_RUSTPLUS_SHOP_CONFIG,
                 ...(appState.rustPlusShopConfig || {}),
@@ -380,16 +416,28 @@
             saveLocalFallback();
             const topAlert = appState.marketAlerts?.[0];
             const latestAdv = appState.aiLatestAdvice;
+            const topBmEvt = appState.battlemetrics?.recentEvents?.[0];
             if (firstHydrate) {
               seedTimerAlertSets(appState.activeTimers, { seedSub60: true, seedDone: true });
               if (topAlert?.id) lastNotifiedMarketAlertId = topAlert.id;
               if (latestAdv?.analyzedAt) lastNotifiedAiAdviceTs = latestAdv.analyzedAt;
+              if (topBmEvt?.id) lastNotifiedBmEventId = topBmEvt.id;
               firstHydrate = false;
             } else {
               if (topAlert?.id && topAlert.id !== lastNotifiedMarketAlertId) {
                 lastNotifiedMarketAlertId = topAlert.id;
                 playAlertSound('complete');
                 showTacticalToast(`💰 Deal: ${topAlert.quantity}x ${topAlert.itemName} for ${topAlert.costPerItem} ${topAlert.currencyName} [${topAlert.grid}]`, 'ok', 4200);
+              }
+              if (topBmEvt?.id && topBmEvt.id !== lastNotifiedBmEventId) {
+                lastNotifiedBmEventId = topBmEvt.id;
+                if (topBmEvt.status === 'online') {
+                  playAlertSound('warning');
+                  showTacticalToast(`🔴 RIVAL ONLINE: ${topBmEvt.rival} (${(topBmEvt.matchedNames || []).join(', ')})`, 'err', 4500);
+                } else {
+                  playAlertSound('complete');
+                  showTacticalToast(`🟢 RIVAL OFFLINE: ${topBmEvt.rival}`, 'ok', 3500);
+                }
               }
               if (latestAdv?.analyzedAt && latestAdv.analyzedAt > lastNotifiedAiAdviceTs) {
                 lastNotifiedAiAdviceTs = latestAdv.analyzedAt;
@@ -15414,18 +15462,24 @@
   }
 
   function renderBmWatchlist() {
-    const bm = appState.battlemetrics || { serverId: '', serverName: '', watchlist: [] };
+    const bm = appState.battlemetrics || { serverId: '', serverName: '', watchlist: [], autoPoll: true, liveOnlineMatches: {}, recentEvents: [] };
+    const autoCb = document.getElementById('bmAutoPollCb');
+    if (autoCb) autoCb.checked = bm.autoPoll !== false;
+
     const statusEl = document.getElementById('bmServerStatusLabel');
     if (statusEl) {
       if (bm.serverId) {
-        const syncedStr = bmLastRefreshTs ? ` • Refreshed ${new Date(bmLastRefreshTs).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : '';
-        statusEl.textContent = `🔗 Linked: ${bm.serverName || ('Server #' + bm.serverId)} (ID ${bm.serverId}) • ${bmLiveOnlinePlayers.length} online visible${syncedStr}`;
+        const lastCheckMs = Math.max(bmLastRefreshTs || 0, Number(bm.lastCheckedAt || 0));
+        const syncedStr = lastCheckMs ? ` • Checked ${new Date(lastCheckMs).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : '';
+        const visiblePop = bmLiveOnlinePlayers.length || Number(bm.onlinePlayersCount || 0);
+        statusEl.textContent = `🔗 Linked: ${bm.serverName || ('Server #' + bm.serverId)} (ID ${bm.serverId}) • ${visiblePop} online${syncedStr}`;
       } else {
-        statusEl.textContent = 'No BattleMetrics server linked yet — search your server above to track rival clans live.';
+        statusEl.textContent = 'No BattleMetrics server linked yet — search your server above to track rival clans 24/7.';
       }
     }
 
     const watchlist = Array.isArray(bm.watchlist) ? bm.watchlist : [];
+    const serverMatches = bm.liveOnlineMatches && typeof bm.liveOnlineMatches === 'object' ? bm.liveOnlineMatches : {};
     const rowsEl = document.getElementById('bmWatchlistRows');
     if (rowsEl) {
       rowsEl.innerHTML = watchlist.length
@@ -15433,9 +15487,11 @@
             .map((rawName) => {
               const name = typeof rawName === 'string' ? rawName : String(rawName?.name || '');
               const needle = name.toLowerCase();
-              const matched = bmLiveOnlinePlayers.filter((p) => p.name.toLowerCase().includes(needle));
-              const isOnline = matched.length > 0;
-              const matchNote = isOnline ? `ONLINE (${matched.slice(0, 3).map((m) => m.name).join(', ')})` : 'OFFLINE';
+              const clientMatched = bmLiveOnlinePlayers.filter((p) => p.name.toLowerCase().includes(needle)).map((p) => p.name);
+              const srvMatched = Array.isArray(serverMatches[name]) ? serverMatches[name] : [];
+              const mergedMatched = Array.from(new Set([...clientMatched, ...srvMatched]));
+              const isOnline = mergedMatched.length > 0;
+              const matchNote = isOnline ? `ONLINE (${mergedMatched.slice(0, 3).join(', ')})` : 'OFFLINE';
               return `<div class="bm-rival-row ${isOnline ? 'online' : ''}">
                 <div>
                   <strong>${isOnline ? '🔴' : '⚫'} ${escapeHtml(name)}</strong>
@@ -15446,6 +15502,25 @@
             })
             .join('')
         : '<div style="font-size:11.5px; color:var(--text-muted);">No rivals or neighbors tracked yet. Add a player name or clan tag above.</div>';
+    }
+
+    const evtEl = document.getElementById('bmRecentEventsList');
+    const recentEvents = Array.isArray(bm.recentEvents) ? bm.recentEvents : [];
+    if (evtEl) {
+      evtEl.innerHTML = recentEvents.length
+        ? `<div style="font-size:10px; font-family:var(--font-mono); color:var(--text-secondary);">📡 RECENT LOGIN / LOGOUT FEED</div>` +
+          recentEvents
+            .slice(0, 5)
+            .map((ev) => {
+              const t = ev.ts ? new Date(ev.ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '';
+              const isOn = ev.status === 'online';
+              return `<div class="bm-event-chip ${isOn ? 'online' : 'offline'}">
+                <span>${isOn ? '🔴' : '🟢'} <strong>${escapeHtml(ev.rival || '')}</strong> ${isOn ? `ONLINE (${escapeHtml((ev.matchedNames || []).slice(0, 2).join(', '))})` : 'went OFFLINE'}</span>
+                <span>${escapeHtml(t)}</span>
+              </div>`;
+            })
+            .join('')
+        : '';
     }
 
     const countEl = document.getElementById('bmOnlinePlayersCount');
@@ -15566,6 +15641,30 @@
       } catch (_) {}
     });
 
+    document.getElementById('aiSendCalloutChatBtn')?.addEventListener('click', async (e) => {
+      const callout = appState.aiLatestAdvice?.callout || '';
+      if (!callout) return;
+      const btn = e.currentTarget;
+      btn.disabled = true;
+      try {
+        const res = await fetch('/api/shops/rustplus/team-chat', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', ...(getSquadPin() ? { 'X-Squad-Pin': getSquadPin() } : {}) },
+          body: JSON.stringify({ message: callout })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (res.ok) {
+          showTacticalToast('💬 AI callout sent to Rust In-Game Team Chat!', 'ok');
+        } else {
+          showTacticalToast(`⚠️ ${data.error || 'Could not send to team chat'}`, 'warn', 3500);
+        }
+      } catch (err) {
+        showTacticalToast(`⚠️ ${err.message}`, 'err');
+      } finally {
+        btn.disabled = false;
+      }
+    });
+
     document.getElementById('aiAskBtn')?.addEventListener('click', () => {
       const inp = document.getElementById('aiAskInput');
       if (!inp || !inp.value.trim()) return;
@@ -15613,6 +15712,20 @@
       renderWipeProgression();
       syncStateToServer();
       showTacticalToast('🔄 Wipe Progression Roadmap reset for a fresh wipe!', 'ok');
+    });
+
+    document.getElementById('syncKeycardsToWipeBtn')?.addEventListener('click', () => {
+      const kc = appState.squadKeycards || DEFAULT_SQUAD_KEYCARDS;
+      const prev = { ...DEFAULT_WIPE_PROGRESSION, ...(appState.wipeProgression || {}) };
+      const set = new Set(Array.isArray(prev.completedStepIds) ? prev.completedStepIds : []);
+      let added = 0;
+      if (kc.green && !set.has('p2_green_card')) { set.add('p2_green_card'); added++; }
+      if (kc.blue && !set.has('p2_blue_card')) { set.add('p2_blue_card'); added++; }
+      if (kc.red && !set.has('p3_red_card')) { set.add('p3_red_card'); added++; }
+      appState.wipeProgression = { ...prev, completedStepIds: Array.from(set), updatedAt: Date.now() };
+      renderWipeProgression();
+      syncStateToServer();
+      showTacticalToast(added > 0 ? `🪪 Synced ${added} keycard milestone(s) from Squad Keycards!` : '🪪 Keycard milestones are already up to date.', 'ok');
     });
 
     // Market Subscriptions listeners
@@ -15730,6 +15843,13 @@
     });
 
     document.getElementById('bmRefreshWatchlistBtn')?.addEventListener('click', () => refreshBmOnlinePlayers(false));
+
+    document.getElementById('bmAutoPollCb')?.addEventListener('change', (e) => {
+      const bm = appState.battlemetrics || { serverId: '', serverName: '', watchlist: [] };
+      appState.battlemetrics = { ...bm, autoPoll: Boolean(e.target.checked) };
+      syncStateToServer();
+      showTacticalToast(e.target.checked ? '👁️ 24/7 BattleMetrics 60s auto-tracker enabled!' : '⏸️ 24/7 BattleMetrics auto-tracker paused.', 'ok');
+    });
 
     const addRivalName = (rawName) => {
       const name = String(rawName || '').trim().slice(0, 48);

@@ -8,7 +8,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@600;700&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;700;800&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="css/styles.css?v=20261122a" />
+  <link rel="stylesheet" href="css/styles.css?v=20261128a" />
 </head>
 <body>
 
@@ -1508,7 +1508,7 @@
             </div>
 
             <div id="aiWatchStatusText" class="ai-status-line">
-              Standby — press <strong>Start Live Window Watch</strong> (localhost/HTTPS), paste a screenshot (<code>Ctrl+V</code>), or run <code>Launch-Rust-Overlay.bat</code> on Windows to auto-load your POE2 Companion Gemini key and watch Rust directly with a click-through overlay!
+              Standby — press <strong>Start Live Window Watch</strong> (localhost/HTTPS), paste a screenshot (<code>Ctrl+V</code>), or run <code>Launch-Rust-Companion.bat</code> on Windows to auto-load your POE2 Companion Gemini key and watch Rust directly with a transparent click-through overlay!
             </div>
 
             <div class="ai-desktop-hint">
@@ -1527,7 +1527,10 @@
               <div id="aiAdviceNextStep" class="ai-advice-next" style="display:none;"></div>
               <div id="aiAdviceCalloutRow" class="ai-advice-callout-row" style="display:none;">
                 <span id="aiAdviceCalloutText" style="font-family:var(--font-mono); font-size:11.5px; color:#bae6fd;"></span>
-                <button id="aiCopyCalloutBtn" type="button" class="btn btn-sm">📋 Copy</button>
+                <div style="display:flex; gap:5px; flex-shrink:0;">
+                  <button id="aiSendCalloutChatBtn" type="button" class="btn btn-sm" style="border-color:rgba(34,197,94,0.5); color:#86efac;" title="Send this AI callout to Rust In-Game Team Chat">💬 Team Chat</button>
+                  <button id="aiCopyCalloutBtn" type="button" class="btn btn-sm">📋 Copy</button>
+                </div>
               </div>
             </div>
 
@@ -1561,13 +1564,14 @@
                 <h2 class="card-title">🎯 Wipe Progression Roadmap</h2>
                 <div class="card-subtitle">Synced with your squad, AI Coach &amp; In-Game Overlay (Day 1 → Endgame)</div>
               </div>
-              <div style="display:flex; gap:6px; align-items:center;">
+              <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
                 <select id="wipeGoalSelect" class="select" aria-label="Wipe Goal Style" style="font-size:11.5px; padding:4px 8px;">
                   <option value="solo_duo_snowball">Solo/Duo Snowball</option>
                   <option value="oil_cargo_rush">Oil / Cargo Rush</option>
                   <option value="farm_raid_empire">Tea Farm &amp; Raid Empire</option>
                   <option value="stealth_under_radar">Stealth Under-Radar</option>
                 </select>
+                <button id="syncKeycardsToWipeBtn" type="button" class="btn btn-sm" title="Auto-check keycard milestones from your Squad Keycards">🪪 Sync Cards</button>
                 <button id="resetWipeProgressBtn" type="button" class="btn btn-sm" title="Reset wipe checklist for a fresh wipe">🔄 Reset</button>
               </div>
             </div>
@@ -1579,9 +1583,15 @@
             <div class="card-header">
               <div>
                 <h2 class="card-title">👁️ BattleMetrics Rival &amp; Neighbor Watchlist</h2>
-                <div class="card-subtitle">Track enemy clans &amp; neighbors online/offline status live via BattleMetrics</div>
+                <div class="card-subtitle">24/7 server-side tracking of enemy clans &amp; neighbors online/offline + Discord alerts</div>
               </div>
-              <button id="bmRefreshWatchlistBtn" type="button" class="btn btn-sm" style="border-color:rgba(56,189,248,0.5); color:#bae6fd;">🔄 Refresh Live</button>
+              <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+                <label style="display:flex; align-items:center; gap:5px; font-size:11.5px; cursor:pointer; white-space:nowrap;" title="Automatically poll BattleMetrics every 60s from Pterodactyl server and alert Discord + Overlay when rivals log on/off">
+                  <input id="bmAutoPollCb" type="checkbox" checked />
+                  <span>24/7 Auto (60s)</span>
+                </label>
+                <button id="bmRefreshWatchlistBtn" type="button" class="btn btn-sm" style="border-color:rgba(56,189,248,0.5); color:#bae6fd;">🔄 Refresh Live</button>
+              </div>
             </div>
             <div style="display:flex; gap:6px; flex-wrap:wrap; margin-bottom:8px;">
               <input id="bmServerSearchInput" type="search" class="input" style="flex:1; min-width:160px; font-size:12px;" placeholder="Search BattleMetrics server name or paste server ID..." />
@@ -1594,6 +1604,7 @@
               <button id="bmAddRivalBtn" type="button" class="btn btn-sm btn-primary">+ Track Rival</button>
             </div>
             <div id="bmWatchlistRows" style="display:flex; flex-direction:column; gap:5px; margin-bottom:8px;"></div>
+            <div id="bmRecentEventsList" style="display:flex; flex-direction:column; gap:4px; margin-bottom:8px;"></div>
             <details>
               <summary style="cursor:pointer; font-size:11.5px; font-weight:700; color:var(--text-secondary);">👥 Live Online Players on Server (<span id="bmOnlinePlayersCount">0</span>)</summary>
               <div id="bmOnlinePlayersList" style="display:flex; flex-wrap:wrap; gap:4px; margin-top:8px; max-height:160px; overflow-y:auto;"></div>
@@ -1692,7 +1703,7 @@
 
   <div id="tacticalToastRack" class="tactical-toast-rack" aria-live="polite"></div>
 
-  <script src="js/data.js?v=20261122a"></script>
-  <script src="js/app.js?v=20261122a"></script>
+  <script src="js/data.js?v=20261128a"></script>
+  <script src="js/app.js?v=20261128a"></script>
 </body>
 </html>

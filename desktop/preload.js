@@ -9,6 +9,8 @@ contextBridge.exposeInMainWorld('rustDesktopOverlay', {
   toggleOverlay: () => ipcRenderer.invoke('overlay:toggle-visible'),
   openDashboard: () => ipcRenderer.invoke('overlay:open-dashboard'),
   setModel: (model) => ipcRenderer.invoke('overlay:set-model', model),
+  snapCorner: (corner) => ipcRenderer.invoke('overlay:snap-corner', corner),
+  setOpacity: (opacity) => ipcRenderer.invoke('overlay:set-opacity', opacity),
   onStatusChange: (cb) => {
     if (typeof cb !== 'function') return () => {};
     const listener = (_event, status) => cb(status);
